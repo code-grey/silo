@@ -18,6 +18,7 @@ func usage(exitCode int) {
 	fmt.Println()
 	fmt.Println("Commands:")
 	fmt.Println("  run [flags] <payload> [args...]   Run a command, binary, or script inside an isolated container")
+	fmt.Println("  mon                               Launch the live interactive TUI container & cgroups monitor")
 	fmt.Println("  images                            List all locally cached and synthesized container images")
 	fmt.Println("  purge [flags]                     Reclaim disk space by cleaning cached images and stale layers")
 	fmt.Println("  wrench [check|fix] [-y]           Diagnose and repair rootless kernel/AppArmor/cgroup prerequisites")
@@ -102,6 +103,9 @@ func main() {
 
 	case "images", "image", "list":
 		listImages()
+
+	case "mon", "top":
+		os.Exit(runMon(args))
 
 	case "purge", "prune", "clean":
 		flags := PurgeFlags{All: true}

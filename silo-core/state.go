@@ -1,0 +1,333 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// ContainerState stores live metadata for an active Silo container so daemonless tools
+// like `silo mon` can discover, inspect, and control it without a background service.
+type ContainerState struct {
+	PID              int      `json:"pid"`
+	Image            string   `json:"image"`
+	Payload          string   `json:"payload"`
+	Args             []string `json:"args"`
+	StartedAt        string   `json:"started_at"`
+	CgroupDir        string   `json:"cgroup_dir"`
+	InstanceDir      string   `json:"instance_dir"`
+	LowerDir         string   `json:"lower_dir"`
+	UpperDir         string   `json:"upper_dir"`
+	MergedDir        string   `json:"merged_dir"`
+	LogPath          string   `json:"log_path,omitempty"`
+	MemoryLimitBytes string   `json:"memory_limit_bytes"`
+	PIDsLimit        string   `json:"pids_limit"`
+	CPUsLimit        float64  `json:"cpus_limit,omitempty"`
+	Timeout          string   `json:"timeout,omitempty"`
+}
+
+// LiveContainerSnapshot combines ContainerState with real-time Linux kernel Cgroups v2 & /proc telemetry.
+type LiveContainerSnapshot struct {
+	State         ContainerState
+	Alive         bool
+	Frozen        bool
+	MemCurrent    int64
+	MemPeak       int64
+	MemMax        int64
+	MemAnon       int64
+	MemFile       int64
+	MemKernel     int64
+	PIDsCurrent   int64
+	PIDsMax       int64
+	CPUUsageUsec  int64
+	CPUUserUsec   int64
+	CPUSysUsec    int64
+	CPUThrottled  int64
+	Namespaces    map[string]string
+	ChildProcInfo string
+	Uptime        time.Duration
+}
+
+// FSEntry represents a single file or directory inside a container's OverlayFS or image rootfs.
+type FSEntry struct {
+	Name       string
+	RelPath    string
+	IsDir      bool
+	Size       int64
+	LayerTag   string // "UPPER", "LOWER", "WHITE", "HOST"
+}
+
+// lockedWriter synchronizes concurrent writes from os/exec stdout/stderr pipe goroutines.
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (lw *lockedWriter) Write(p []byte) (int, error) {
+	lw.mu.Lock()
+	defer lw.mu.Unlock()
+	return lw.w.Write(p)
+}
+
+// GetStateDir returns the directory holding live container state files.
+func GetStateDir() string {
+	return filepath.Join(GetRuntimeDir(), "state")
+}
+
+// GetLogsDir returns the directory holding captured container output logs.
+func GetLogsDir() string {
+	return filepath.Join(GetRuntimeDir(), "logs")
+}
+
+// saveContainerState persists live metadata for a booted container.
+func saveContainerState(state ContainerState) {
+	dir := GetStateDir()
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return
+	}
+	data, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return
+	}
+	path := filepath.Join(dir, fmt.Sprintf("state-%d.json", state.PID))
+	_ = os.WriteFile(path, data, 0644)
+}
+
+// removeContainerState deletes the live state manifest when a container exits.
+func removeContainerState(pid int) {
+	if pid <= 0 {
+		return
+	}
+	_ = os.Remove(filepath.Join(GetStateDir(), fmt.Sprintf("state-%d.json", pid)))
+}
+
+// isProcessAlive checks whether a host PID still exists and is accessible.
+func isProcessAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || err == syscall.EPERM
+}
+
+// readNamespaces reads /proc/<pid>/ns/* symlink targets (e.g. "pid:[4026532401]").
+func readNamespaces(pid int) map[string]string {
+	ns := make(map[string]string)
+	for _, kind := range []string{"pid", "mnt", "uts", "user", "net"} {
+		target, err := os.Readlink(fmt.Sprintf("/proc/%d/ns/%s", pid, kind))
+		if err == nil {
+			ns[kind] = target
+		}
+	}
+	return ns
+}
+
+// collectLiveContainers scans active state manifests, prunes dead PIDs, and gathers live kernel metrics.
+func collectLiveContainers() []LiveContainerSnapshot {
+	dir := GetStateDir()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+
+	var snapshots []LiveContainerSnapshot
+	now := time.Now()
+
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasPrefix(entry.Name(), "state-") || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		fullPath := filepath.Join(dir, entry.Name())
+		data, err := os.ReadFile(fullPath)
+		if err != nil {
+			continue
+		}
+		var st ContainerState
+		if err := json.Unmarshal(data, &st); err != nil {
+			continue
+		}
+
+		// Auto-prune orphaned state manifests if the process vanished (e.g. SIGKILL / crash).
+		if !isProcessAlive(st.PID) {
+			_ = os.Remove(fullPath)
+			continue
+		}
+
+		snap := LiveContainerSnapshot{
+			State:      st,
+			Alive:      true,
+			Namespaces: readNamespaces(st.PID),
+		}
+		if started, err := time.Parse(time.RFC3339Nano, st.StartedAt); err == nil {
+			snap.Uptime = now.Sub(started)
+		}
+
+		if cur, err := readTrimmedFile(filepath.Join(st.CgroupDir, "memory.current")); err == nil {
+			snap.MemCurrent, _ = strconv.ParseInt(cur, 10, 64)
+		}
+		if peak, err := readTrimmedFile(filepath.Join(st.CgroupDir, "memory.peak")); err == nil {
+			snap.MemPeak, _ = strconv.ParseInt(peak, 10, 64)
+		}
+		memStats := readKeyValueFile(filepath.Join(st.CgroupDir, "memory.stat"))
+		snap.MemAnon, _ = strconv.ParseInt(memStats["anon"], 10, 64)
+		snap.MemFile, _ = strconv.ParseInt(memStats["file"], 10, 64)
+		snap.MemKernel, _ = strconv.ParseInt(memStats["kernel"], 10, 64)
+		snap.MemMax, _ = strconv.ParseInt(st.MemoryLimitBytes, 10, 64)
+
+		if pidsCur, err := readTrimmedFile(filepath.Join(st.CgroupDir, "pids.current")); err == nil {
+			snap.PIDsCurrent, _ = strconv.ParseInt(pidsCur, 10, 64)
+		}
+		snap.PIDsMax, _ = strconv.ParseInt(st.PIDsLimit, 10, 64)
+
+		if frozen, err := readTrimmedFile(filepath.Join(st.CgroupDir, "cgroup.freeze")); err == nil && frozen == "1" {
+			snap.Frozen = true
+		}
+
+		cpuStats := readKeyValueFile(filepath.Join(st.CgroupDir, "cpu.stat"))
+		snap.CPUUsageUsec, _ = strconv.ParseInt(cpuStats["usage_usec"], 10, 64)
+		snap.CPUUserUsec, _ = strconv.ParseInt(cpuStats["user_usec"], 10, 64)
+		snap.CPUSysUsec, _ = strconv.ParseInt(cpuStats["system_usec"], 10, 64)
+		snap.CPUThrottled, _ = strconv.ParseInt(cpuStats["nr_throttled"], 10, 64)
+
+		if comm, err := readTrimmedFile(fmt.Sprintf("/proc/%d/comm", st.PID)); err == nil {
+			snap.ChildProcInfo = comm
+		}
+
+		snapshots = append(snapshots, snap)
+	}
+
+	sort.Slice(snapshots, func(i, j int) bool {
+		return snapshots[i].State.StartedAt > snapshots[j].State.StartedAt
+	})
+	return snapshots
+}
+
+// collectRecentCrashes reads structured crash post-mortem JSONs newest-first.
+func collectRecentCrashes(limit int) []CrashReport {
+	dir := filepath.Join(GetRuntimeDir(), "crashes")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+
+	var reports []CrashReport
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			continue
+		}
+		var rep CrashReport
+		if err := json.Unmarshal(data, &rep); err == nil {
+			reports = append(reports, rep)
+		}
+	}
+
+	sort.Slice(reports, func(i, j int) bool {
+		return reports[i].Timestamp > reports[j].Timestamp
+	})
+	if limit > 0 && len(reports) > limit {
+		return reports[:limit]
+	}
+	return reports
+}
+
+// readLogTail reads up to the last maxLines lines from a container log file.
+func readLogTail(logPath string, maxLines int) []string {
+	if logPath == "" {
+		return nil
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		return nil
+	}
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	text = strings.TrimRight(text, "\n")
+	if text == "" {
+		return nil
+	}
+	lines := strings.Split(text, "\n")
+	if maxLines > 0 && len(lines) > maxLines {
+		lines = lines[len(lines)-maxLines:]
+	}
+	return lines
+}
+
+// listContainerFS lists directory entries inside a container's OverlayFS upperdir or merged view,
+// tagging modified upper-layer files and whiteout deletions without requiring setns.
+func listContainerFS(upperDir, mergedRoot, relPath string, upperOnly bool) []FSEntry {
+	cleanRel := filepath.Clean("/" + relPath)
+	if cleanRel == "/" {
+		cleanRel = ""
+	}
+	sub := strings.TrimPrefix(cleanRel, "/")
+
+	baseDir := mergedRoot
+	if upperOnly || baseDir == "" {
+		baseDir = upperDir
+	}
+	if baseDir == "" {
+		return nil
+	}
+
+	targetDir := filepath.Join(baseDir, sub)
+	entries, err := os.ReadDir(targetDir)
+	if err != nil && !upperOnly && upperDir != "" {
+		// Fall back to upperDir if /proc/<pid>/root isn't accessible (e.g. non-dumpable or exited).
+		targetDir = filepath.Join(upperDir, sub)
+		entries, err = os.ReadDir(targetDir)
+		if err != nil {
+			return nil
+		}
+	} else if err != nil {
+		return nil
+	}
+
+	out := make([]FSEntry, 0, len(entries))
+	for _, e := range entries {
+		name := e.Name()
+		childRel := "/" + filepath.ToSlash(filepath.Join(sub, name))
+		info, _ := e.Info()
+		var sz int64
+		if info != nil {
+			sz = info.Size()
+		}
+
+		tag := "LOWER"
+		if strings.HasPrefix(name, ".wh.") {
+			tag = "WHITE"
+		} else if upperDir != "" {
+			if _, uErr := os.Stat(filepath.Join(upperDir, sub, name)); uErr == nil {
+				tag = "UPPER"
+			}
+		} else {
+			tag = "CACHE"
+		}
+
+		out = append(out, FSEntry{
+			Name:     name,
+			RelPath:  childRel,
+			IsDir:    e.IsDir(),
+			Size:     sz,
+			LayerTag: tag,
+		})
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].IsDir != out[j].IsDir {
+			return out[i].IsDir
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}

@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/charmbracelet/x/term"
 )
 
 // WrenchStatus represents the outcome of a single host-readiness diagnostic check.
@@ -416,12 +418,7 @@ func printWrenchReport(w io.Writer, report *WrenchReport) {
 
 // isInteractiveTTY reports whether stdin and stderr are attached to a live terminal.
 func isInteractiveTTY() bool {
-	inInfo, err1 := os.Stdin.Stat()
-	errInfo, err2 := os.Stderr.Stat()
-	if err1 != nil || err2 != nil {
-		return false
-	}
-	return (inInfo.Mode()&os.ModeCharDevice) != 0 && (errInfo.Mode()&os.ModeCharDevice) != 0
+	return term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stderr.Fd())
 }
 
 // promptConfirm asks the user a yes/no question on an interactive terminal.

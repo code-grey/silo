@@ -146,7 +146,7 @@ func purge(flags PurgeFlags) int {
 		}
 	}
 
-	// 2. Purge Abandoned Instances
+	// 2. Purge Abandoned Instances, State & Logs
 	if flags.All || flags.Instances {
 		instancesDir := filepath.Join(GetRuntimeDir(), "instances")
 		if size, err := getDirSize(instancesDir); err == nil && size > 0 {
@@ -160,6 +160,13 @@ func purge(flags PurgeFlags) int {
 			}
 		} else {
 			fmt.Println("• No abandoned instance layers found.")
+		}
+		_ = removeAllSafe(GetStateDir())
+		if logsSize, err := getDirSize(GetLogsDir()); err == nil && logsSize > 0 {
+			if err := removeAllSafe(GetLogsDir()); err == nil {
+				fmt.Printf("✓ Purged captured container logs [%s]\n", formatBytes(logsSize))
+				totalReclaimed += logsSize
+			}
 		}
 	}
 

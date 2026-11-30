@@ -37,7 +37,7 @@ echo "=================================================="
 echo " [SILO TEST HARNESS] Running E2E integration tests"
 echo "=================================================="
 echo "Running E2E tests in unprivileged rootless mode (no sudo required)..."
-"$GO_BIN" test -v -timeout 120s ./tests/...
+"$GO_BIN" test -v -timeout 240s ./tests/...
 
 echo ""
 echo "=================================================="

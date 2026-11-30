@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -259,7 +260,7 @@ func parseRunConfig(args []string) (*RunConfig, error) {
 }
 
 // newContainerCmd builds the isolated child process command with namespaces, UID/GID maps, overlay env, and sync pipes.
-func newContainerCmd(childArgs []string, overlay *OverlayFS, cfg *RunConfig, readyW, goR *os.File) *exec.Cmd {
+func newContainerCmd(childArgs []string, overlay *OverlayFS, cfg *RunConfig, readyW, goR *os.File, logTee io.Writer) *exec.Cmd {
 	cmd := exec.Command("/proc/self/exe", append([]string{"child"}, childArgs...)...)
 
 	cmd.SysProcAttr = &syscall.SysProcAttr{
@@ -298,8 +299,13 @@ func newContainerCmd(childArgs []string, overlay *OverlayFS, cfg *RunConfig, rea
 
 	cmd.ExtraFiles = []*os.File{readyW, goR}
 	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	if logTee != nil {
+		cmd.Stdout = io.MultiWriter(os.Stdout, logTee)
+		cmd.Stderr = io.MultiWriter(os.Stderr, logTee)
+	} else {
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+	}
 	return cmd
 }
 
@@ -381,13 +387,26 @@ func run(cfg *RunConfig) int {
 		return 1
 	}
 
-	cmd := newContainerCmd(childArgs, overlay, cfg, readyW, goR)
+	var logPath string
+	var logTee io.Writer
+	if !isInteractiveTTY() || os.Getenv("SILO_TEE_LOG") == "1" {
+		if err := os.MkdirAll(GetLogsDir(), 0755); err == nil {
+			candidatePath := filepath.Join(GetLogsDir(), filepath.Base(overlay.InstanceDir)+".log")
+			if lf, err := os.OpenFile(candidatePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644); err == nil {
+				logPath = candidatePath
+				logTee = &lockedWriter{w: lf}
+				defer lf.Close()
+			}
+		}
+	}
+
+	cmd := newContainerCmd(childArgs, overlay, cfg, readyW, goR, logTee)
 
 	Thought("Namespaces", "Spawning container supervisor with CLONE_NEWUTS | CLONE_NEWPID | CLONE_NEWNS...")
 	if err := cmd.Start(); err != nil {
 		if os.IsPermission(err) && os.Geteuid() != 0 {
 			if offerRootlessAutoFix() {
-				cmd = newContainerCmd(childArgs, overlay, cfg, readyW, goR)
+				cmd = newContainerCmd(childArgs, overlay, cfg, readyW, goR, logTee)
 				err = cmd.Start()
 			}
 		}
@@ -405,6 +424,7 @@ func run(cfg *RunConfig) int {
 	fmt.Fprintf(os.Stderr, "Silo: Container booted successfully (Host PID: %d)\n", cmd.Process.Pid)
 
 	limits := resolveCgroupConfig(cfg)
+	limits.LogPath = logPath
 	Thought("Cgroups v2", "Allocating cgroup (mem=%sB, pids=%s, cpus=%.2f) for host PID %d...", limits.MemoryLimitBytes, limits.PIDsLimit, limits.CPUs, cmd.Process.Pid)
 	cleanupCgroup, err := setupCgroup(cmd.Process.Pid, limits)
 	if err != nil {
@@ -421,6 +441,30 @@ func run(cfg *RunConfig) int {
 		Thought("Cgroups v2", "Destroying cgroup for host PID %d...", cmd.Process.Pid)
 		cleanupCgroup()
 	}()
+
+	cgroupDir := filepath.Join(GetCgroupBaseDir(), fmt.Sprintf("silo-%d", cmd.Process.Pid))
+	var timeoutStr string
+	if cfg.Timeout > 0 {
+		timeoutStr = cfg.Timeout.String()
+	}
+	saveContainerState(ContainerState{
+		PID:              cmd.Process.Pid,
+		Image:            targetImage,
+		Payload:          targetPayload,
+		Args:             cfg.PayloadArgs,
+		StartedAt:        time.Now().UTC().Format(time.RFC3339Nano),
+		CgroupDir:        cgroupDir,
+		InstanceDir:      overlay.InstanceDir,
+		LowerDir:         overlay.LowerDir,
+		UpperDir:         overlay.UpperDir,
+		MergedDir:        overlay.MergedDir,
+		LogPath:          logPath,
+		MemoryLimitBytes: limits.MemoryLimitBytes,
+		PIDsLimit:        limits.PIDsLimit,
+		CPUsLimit:        limits.CPUs,
+		Timeout:          timeoutStr,
+	})
+	defer removeContainerState(cmd.Process.Pid)
 
 	// Wait for child to finish Go runtime setup + pivot_root, clamp exact pids.max, then release execve.
 	readyBuf := make([]byte, 1)

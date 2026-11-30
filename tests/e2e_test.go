@@ -163,7 +163,7 @@ func TestE2E_Cgroups(t *testing.T) {
 		_ = os.RemoveAll(crashDir)
 
 		// Spawn 60 concurrent background sleeps to breach default pids.max = 50
-		_, _, code := runSilo(t, "", "run", "--image", "alpine", "/bin/sh", "-c", "i=0; while [ $i -lt 60 ]; do sleep 1 & i=$((i+1)); done; exit 1")
+		_, _, code := runSilo(t, "", "run", "--image", "alpine", "/bin/sh", "-c", "i=0; while [ $i -lt 60 ]; do sleep 5 & i=$((i+1)); done; exit 1")
 		if code == 0 {
 			t.Errorf("Expected fork loop to trigger failure, but exited with 0")
 		}
@@ -364,6 +364,19 @@ func TestE2E_CLI_Commands(t *testing.T) {
 		}
 		if !strings.Contains(hintStderr, "--image alpine /bin/sh") {
 			t.Errorf("Expected explicit --image hint in stderr, got: %s", hintStderr)
+		}
+	})
+
+	t.Run("Mon_Help_And_NonTTY_Guard", func(t *testing.T) {
+		stdout, stderr, code := runSilo(t, "", "mon", "--help")
+		if code != 0 || !strings.Contains(stdout, "Usage: silo mon") {
+			t.Fatalf("silo mon --help failed (code %d): stdout=%s stderr=%s", code, stdout, stderr)
+		}
+
+		// Without a TTY, silo mon must exit immediately with a clear error instead of hanging
+		_, nonTTYStderr, nonTTYCode := runSilo(t, "", "mon")
+		if nonTTYCode == 0 || !strings.Contains(nonTTYStderr, "requires an interactive terminal") {
+			t.Errorf("Expected silo mon non-TTY guard failure, got code=%d stderr=%s", nonTTYCode, nonTTYStderr)
 		}
 	})
 }

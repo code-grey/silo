@@ -21,6 +21,7 @@ type CgroupConfig struct {
 	MemoryLimitBytes string
 	PIDsLimit        string
 	CPUs             float64
+	LogPath          string
 }
 
 // resolveCgroupConfig fills unset RunConfig resource fields with safe runtime defaults.
@@ -69,6 +70,7 @@ type CrashReport struct {
 	CPUUsageUsec     int64   `json:"cpu_usage_usec,omitempty"`
 	CPUThrottledNr   int64   `json:"cpu_throttled_nr,omitempty"`
 	CPUThrottledUsec int64   `json:"cpu_throttled_usec,omitempty"`
+	LogPath          string  `json:"log_path,omitempty"`
 }
 
 // GetRuntimeDir returns a user-isolated path for ephemeral instances and crash dumps
@@ -275,6 +277,7 @@ func reportTimeout(pid int, timeout time.Duration, limits CgroupConfig) {
 		CPUUsageUsec:     usageUsec,
 		CPUThrottledNr:   nrThrottled,
 		CPUThrottledUsec: throttledUsec,
+		LogPath:          limits.LogPath,
 	})
 }
 
@@ -317,6 +320,7 @@ func inspectCgroup(pid int, limits CgroupConfig) bool {
 			CPUUsageUsec:     usageUsec,
 			CPUThrottledNr:   nrThrottled,
 			CPUThrottledUsec: throttledUsec,
+			LogPath:          limits.LogPath,
 		})
 		return true
 	}
@@ -343,6 +347,7 @@ func inspectCgroup(pid int, limits CgroupConfig) bool {
 			CPUUsageUsec:     usageUsec,
 			CPUThrottledNr:   nrThrottled,
 			CPUThrottledUsec: throttledUsec,
+			LogPath:          limits.LogPath,
 		})
 		return true
 	}
