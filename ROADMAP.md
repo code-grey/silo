@@ -51,6 +51,7 @@ This document outlines the development milestones for Silo, tracking our progres
 - [ ] **Empirical Complexity & Hardware Profiling:** Automated Big-O estimation across scaling inputs ($O(N)$ vs $O(N^2)$) using kernel `cpu.stat` and memory peak gauges.
 - [ ] **AI Pedagogical Coaching (Local LLM / Ollama):** Grounded, progressive Socratic guidance using local models (`qwen-coder`, `deepseek-coder`) to help learners optimize algorithms without spoiling solutions.
 - [ ] **High-Throughput gRPC Daemon:** Pre-warmed container worker pool communicating over UNIX domain sockets with gRPC for sub-millisecond test execution.
+- [ ] **Silo MCP Server (Model Context Protocol):** Expose Silo's rootless sandbox (`run`, `judge`, crash post-mortems, and `cpu.stat` telemetry) as a local MCP server (`stdio` / HTTP) so AI coding agents and IDEs can execute and verify untrusted code safely offline.
 
 ## Performance & Daemonless Speedups (Planned)
 - [ ] **RAM-Backed OverlayFS:** Mount instance directories on `tmpfs` to eliminate NVMe/SSD disk write latency.
