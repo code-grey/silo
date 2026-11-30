@@ -41,6 +41,19 @@ func InspectPayload(hostPath string) InspectionResult {
 		Reason:           "Defaulting to lightweight Alpine base",
 	}
 
+	// Standard POSIX container shells exist natively inside every container rootfs.
+	// Route directly to ultra-compact Alpine (~3.3MB) rather than inspecting host dash/glibc.
+	switch hostPath {
+	case "/bin/sh", "sh", "/bin/ash", "ash":
+		return InspectionResult{
+			Type:             PayloadUnknown,
+			RecommendedImage: "alpine",
+			Runner:           nil,
+			Interpreter:      "/bin/sh",
+			Reason:           "Standard POSIX container shell (native to lightweight Alpine ~3.3MB)",
+		}
+	}
+
 	info, err := os.Stat(hostPath)
 	if err != nil || info.IsDir() {
 		return defaultResult

@@ -143,4 +143,13 @@ func TestInspectPayloadAllLanguages(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("Standard POSIX shell (/bin/sh) Fast-Path", func(t *testing.T) {
+		for _, shellCmd := range []string{"/bin/sh", "sh", "/bin/ash", "ash"} {
+			result := InspectPayload(shellCmd)
+			if result.RecommendedImage != "alpine" {
+				t.Errorf("InspectPayload(%q) recommended %q, want alpine", shellCmd, result.RecommendedImage)
+			}
+		}
+	})
 }

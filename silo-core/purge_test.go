@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFormatBytes(t *testing.T) {
@@ -105,4 +106,79 @@ func TestParseRunConfig(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestParseResourceFlags(t *testing.T) {
+	t.Run("Memory human suffixes", func(t *testing.T) {
+		cases := []struct {
+			input string
+			want  string
+		}{
+			{"512k", "524288"},
+			{"128m", "134217728"},
+			{"1g", "1073741824"},
+			{"1.5m", "1572864"},
+			{"1048576", "1048576"},
+		}
+		for _, tc := range cases {
+			got, err := parseMemorySize(tc.input)
+			if err != nil {
+				t.Fatalf("parseMemorySize(%q) unexpected error: %v", tc.input, err)
+			}
+			if got != tc.want {
+				t.Errorf("parseMemorySize(%q) = %s, want %s", tc.input, got, tc.want)
+			}
+		}
+
+		for _, bad := range []string{"", "0", "-10m", "abc", "12x"} {
+			if _, err := parseMemorySize(bad); err == nil {
+				t.Errorf("parseMemorySize(%q) expected error, got nil", bad)
+			}
+		}
+	})
+
+	t.Run("CPU max quota formatting", func(t *testing.T) {
+		if got := formatCPUMaxQuota(0.5); got != "50000 100000" {
+			t.Errorf("formatCPUMaxQuota(0.5) = %s, want 50000 100000", got)
+		}
+		if got := formatCPUMaxQuota(0.001); got != "1000 100000" {
+			t.Errorf("formatCPUMaxQuota(0.001) = %s, want 1000 100000", got)
+		}
+	})
+
+	t.Run("Full run resource flags", func(t *testing.T) {
+		cfg, err := parseRunConfig([]string{"-m", "128m", "--pids=12", "-t", "2s", "--cpus", "0.5", "./app.py", "--arg"})
+		if err != nil {
+			t.Fatalf("parseRunConfig failed: %v", err)
+		}
+		if cfg.MemoryLimit != "134217728" {
+			t.Errorf("MemoryLimit = %s, want 134217728", cfg.MemoryLimit)
+		}
+		if cfg.PIDsLimit != "12" {
+			t.Errorf("PIDsLimit = %s, want 12", cfg.PIDsLimit)
+		}
+		if cfg.Timeout != 2*time.Second {
+			t.Errorf("Timeout = %v, want 2s", cfg.Timeout)
+		}
+		if cfg.CPUs != 0.5 {
+			t.Errorf("CPUs = %v, want 0.5", cfg.CPUs)
+		}
+		if len(cfg.PayloadArgs) != 2 || cfg.PayloadArgs[0] != "./app.py" {
+			t.Errorf("PayloadArgs = %v, want [./app.py --arg]", cfg.PayloadArgs)
+		}
+	})
+
+	t.Run("Invalid flags fail cleanly", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"-m"},
+			{"--pids", "0"},
+			{"-t", "invalid"},
+			{"--cpus", "-1"},
+			{"--unknown-flag", "./app.py"},
+		} {
+			if _, err := parseRunConfig(args); err == nil {
+				t.Errorf("parseRunConfig(%v) expected error, got nil", args)
+			}
+		}
+	})
 }

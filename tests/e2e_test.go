@@ -159,10 +159,17 @@ func TestE2E_Cgroups(t *testing.T) {
 	})
 
 	t.Run("PID_Ceiling_Enforcement", func(t *testing.T) {
-		// Fork bomb attempts to exceed pids.max = 50
-		_, _, code := runSilo(t, "", "run", "/bin/sh", "-c", ":(){ :|:& };:")
+		crashDir := fmt.Sprintf("/tmp/silo-%d/crashes", os.Getuid())
+		_ = os.RemoveAll(crashDir)
+
+		// Spawn 60 concurrent background sleeps to breach default pids.max = 50
+		_, _, code := runSilo(t, "", "run", "--image", "alpine", "/bin/sh", "-c", "i=0; while [ $i -lt 60 ]; do sleep 1 & i=$((i+1)); done; exit 1")
 		if code == 0 {
-			t.Errorf("Expected fork bomb to trigger failure, but exited with 0")
+			t.Errorf("Expected fork loop to trigger failure, but exited with 0")
+		}
+		entries, err := os.ReadDir(crashDir)
+		if err != nil || len(entries) == 0 {
+			t.Fatalf("Expected PID_LIMIT_BREACHED crash dump in %s", crashDir)
 		}
 	})
 }
@@ -315,7 +322,7 @@ func TestE2E_CLI_Commands(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("Version failed (code %d): %s", code, stderr)
 		}
-		if !strings.Contains(stdout, "v0.4.1") && !strings.Contains(stdout, "Silo Container Runtime") {
+		if !strings.Contains(stdout, "v0.4.2") && !strings.Contains(stdout, "Silo Container Runtime") {
 			t.Errorf("Unexpected version output: %s", stdout)
 		}
 	})
@@ -339,6 +346,137 @@ func TestE2E_CLI_Commands(t *testing.T) {
 			if !strings.Contains(stdout, expected) {
 				t.Errorf("Expected wrench output to contain %q, got:\n%s", expected, stdout)
 			}
+		}
+	})
+
+	t.Run("Standard_Shell_Fast_Path_And_Image_Hint", func(t *testing.T) {
+		stdout, stderr, code := runSilo(t, "", "run", "/bin/sh", "-c", "cat /etc/os-release")
+		if code != 0 {
+			t.Fatalf("Shell fast-path failed (code %d): %s", code, stderr)
+		}
+		if !strings.Contains(stdout, "Alpine Linux") {
+			t.Errorf("Expected /bin/sh fast-path to boot Alpine Linux, got: %s", stdout)
+		}
+
+		_, hintStderr, hintCode := runSilo(t, "", "run", "alpine", "/bin/sh")
+		if hintCode == 0 {
+			t.Fatalf("Expected missing binary 'alpine' to fail cleanly")
+		}
+		if !strings.Contains(hintStderr, "--image alpine /bin/sh") {
+			t.Errorf("Expected explicit --image hint in stderr, got: %s", hintStderr)
+		}
+	})
+}
+
+// =========================================================================
+// TEST SUITE 7: Configurable Resource Flags (-m, --pids, -t, --cpus)
+// =========================================================================
+
+func TestE2E_ResourceFlags(t *testing.T) {
+	t.Run("Custom_Memory_Limit_Enforcement", func(t *testing.T) {
+		crashDir := fmt.Sprintf("/tmp/silo-%d/crashes", os.Getuid())
+		_ = os.RemoveAll(crashDir)
+
+		tempDir := t.TempDir()
+		allocScript := filepath.Join(tempDir, "alloc35m.py")
+		_ = os.WriteFile(allocScript, []byte("x = bytearray(35 * 1024 * 1024)\nprint('ALLOC_OK')\n"), 0755)
+
+		// Under 20m limit, 35MB allocation must be OOM-killed with memory_limit_bytes = 20971520
+		_, stderr, code := runSilo(t, "", "run", "-m", "20m", allocScript)
+		if code == 0 {
+			t.Fatalf("Expected -m 20m OOM kill for 35MB allocation, but exited 0. Stderr: %s", stderr)
+		}
+
+		entries, err := os.ReadDir(crashDir)
+		if err != nil || len(entries) == 0 {
+			t.Fatalf("Expected TLE/OOM crash dump in %s, none found", crashDir)
+		}
+		content, err := os.ReadFile(filepath.Join(crashDir, entries[0].Name()))
+		if err != nil {
+			t.Fatalf("Failed reading crash dump: %v", err)
+		}
+		var report map[string]interface{}
+		if err := json.Unmarshal(content, &report); err != nil {
+			t.Fatalf("Invalid crash JSON: %v", err)
+		}
+		if report["memory_limit_bytes"] != "20971520" {
+			t.Errorf("Expected memory_limit_bytes=20971520, got %v", report["memory_limit_bytes"])
+		}
+		if report["failure_reason"] != "OUT_OF_MEMORY_KILL" {
+			t.Errorf("Expected OUT_OF_MEMORY_KILL, got %v", report["failure_reason"])
+		}
+
+		// Under 80m limit, the exact same 35MB script must succeed
+		stdout, stderr, code := runSilo(t, "", "run", "--memory=80m", allocScript)
+		if code != 0 || !strings.Contains(stdout, "ALLOC_OK") {
+			t.Fatalf("Expected --memory=80m to allow 35MB allocation (code=%d). Stdout: %s\nStderr: %s", code, stdout, stderr)
+		}
+	})
+
+	t.Run("Timeout_TLE_Enforcement_And_Crash_Dump", func(t *testing.T) {
+		crashDir := fmt.Sprintf("/tmp/silo-%d/crashes", os.Getuid())
+		_ = os.RemoveAll(crashDir)
+
+		stdout, stderr, code := runSilo(t, "", "run", "--image", "alpine", "-t", "500ms", "/bin/sh", "-c", "while true; do :; done")
+		if code != 124 {
+			t.Fatalf("Expected exit code 124 on timeout, got %d. Stdout: %s\nStderr: %s", code, stdout, stderr)
+		}
+
+		entries, err := os.ReadDir(crashDir)
+		if err != nil || len(entries) == 0 {
+			t.Fatalf("Expected TIME_LIMIT_EXCEEDED crash dump in %s", crashDir)
+		}
+		content, err := os.ReadFile(filepath.Join(crashDir, entries[0].Name()))
+		if err != nil {
+			t.Fatalf("Failed reading TLE crash dump: %v", err)
+		}
+		var report map[string]interface{}
+		if err := json.Unmarshal(content, &report); err != nil {
+			t.Fatalf("Invalid TLE crash JSON: %v", err)
+		}
+		if report["failure_reason"] != "TIME_LIMIT_EXCEEDED" {
+			t.Errorf("Expected TIME_LIMIT_EXCEEDED, got %v", report["failure_reason"])
+		}
+	})
+
+	t.Run("Custom_PID_Limit_Enforcement", func(t *testing.T) {
+		crashDir := fmt.Sprintf("/tmp/silo-%d/crashes", os.Getuid())
+		_ = os.RemoveAll(crashDir)
+
+		_, stderr, code := runSilo(t, "", "run", "--image", "alpine", "--pids", "4", "/bin/sh", "-c", "i=0; while [ $i -lt 10 ]; do sleep 0.5 & i=$((i+1)); done; wait")
+		if code == 0 {
+			t.Fatalf("Expected fork bomb under --pids 4 to fail, exited 0. Stderr: %s", stderr)
+		}
+		entries, err := os.ReadDir(crashDir)
+		if err != nil || len(entries) == 0 {
+			t.Fatalf("Expected PID_LIMIT_BREACHED crash dump in %s, none found. Stderr: %s", crashDir, stderr)
+		}
+		content, err := os.ReadFile(filepath.Join(crashDir, entries[0].Name()))
+		if err != nil {
+			t.Fatalf("Failed reading PID crash dump: %v", err)
+		}
+		var report map[string]interface{}
+		if err := json.Unmarshal(content, &report); err != nil {
+			t.Fatalf("Invalid PID crash JSON: %v", err)
+		}
+		if report["failure_reason"] != "PID_LIMIT_BREACHED" {
+			t.Errorf("Expected PID_LIMIT_BREACHED, got %v", report["failure_reason"])
+		}
+		if report["pids_limit"] != "4" {
+			t.Errorf("Expected pids_limit=4, got %v", report["pids_limit"])
+		}
+	})
+
+	t.Run("CPU_Quota_Enforcement_And_Telemetry", func(t *testing.T) {
+		stdout, stderr, code := runSilo(t, "", "run", "--image", "alpine", "--cpus", "0.25", "/bin/sh", "-c", "i=0; while [ $i -lt 2000 ]; do i=$((i+1)); done; echo CPU_OK")
+		if code != 0 {
+			t.Fatalf("Expected --cpus 0.25 command to succeed (code %d). Stderr: %s", code, stderr)
+		}
+		if !strings.Contains(stdout, "CPU_OK") {
+			t.Errorf("Expected CPU_OK in stdout, got: %s", stdout)
+		}
+		if !strings.Contains(stderr, "CPU telemetry") {
+			t.Errorf("Expected CPU telemetry in stderr, got: %s", stderr)
 		}
 	})
 }

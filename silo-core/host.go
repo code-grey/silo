@@ -2,10 +2,12 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -16,7 +18,101 @@ type RunConfig struct {
 	Image       string
 	Volumes     []string
 	Workdir     string
+	MemoryLimit string
+	PIDsLimit   string
+	Timeout     time.Duration
+	CPUs        float64
 	PayloadArgs []string
+}
+
+// parseMemorySize converts human-readable memory strings (e.g. "512k", "128m", "1g") into byte count strings.
+func parseMemorySize(raw string) (string, error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return "", fmt.Errorf("memory limit cannot be empty")
+	}
+
+	var multiplier float64 = 1
+	numPart := s
+	switch {
+	case strings.HasSuffix(s, "gb"):
+		multiplier = 1024 * 1024 * 1024
+		numPart = strings.TrimSuffix(s, "gb")
+	case strings.HasSuffix(s, "g"):
+		multiplier = 1024 * 1024 * 1024
+		numPart = strings.TrimSuffix(s, "g")
+	case strings.HasSuffix(s, "mb"):
+		multiplier = 1024 * 1024
+		numPart = strings.TrimSuffix(s, "mb")
+	case strings.HasSuffix(s, "m"):
+		multiplier = 1024 * 1024
+		numPart = strings.TrimSuffix(s, "m")
+	case strings.HasSuffix(s, "kb"):
+		multiplier = 1024
+		numPart = strings.TrimSuffix(s, "kb")
+	case strings.HasSuffix(s, "k"):
+		multiplier = 1024
+		numPart = strings.TrimSuffix(s, "k")
+	case strings.HasSuffix(s, "b"):
+		multiplier = 1
+		numPart = strings.TrimSuffix(s, "b")
+	}
+
+	val, err := strconv.ParseFloat(strings.TrimSpace(numPart), 64)
+	if err != nil || math.IsNaN(val) || math.IsInf(val, 0) || val <= 0 {
+		return "", fmt.Errorf("invalid memory limit %q (examples: 512k, 128m, 1g)", raw)
+	}
+
+	bytesVal := int64(val * multiplier)
+	if bytesVal <= 0 {
+		return "", fmt.Errorf("memory limit %q must be > 0 bytes", raw)
+	}
+	return strconv.FormatInt(bytesVal, 10), nil
+}
+
+// parsePIDsLimit validates the process ceiling count (positive integer or "max").
+func parsePIDsLimit(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "max" {
+		return "max", nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n <= 0 {
+		return "", fmt.Errorf("invalid --pids limit %q (must be positive integer or 'max')", raw)
+	}
+	return strconv.Itoa(n), nil
+}
+
+// parseTimeout validates wall-clock execution timeout durations (e.g. "2s", "500ms").
+func parseTimeout(raw string) (time.Duration, error) {
+	d, err := time.ParseDuration(strings.TrimSpace(raw))
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("invalid timeout %q (examples: 2s, 500ms, 1m)", raw)
+	}
+	return d, nil
+}
+
+// parseCPUs validates CPU bandwidth quotas in core units (e.g. 0.5, 1.5, 2).
+func parseCPUs(raw string) (float64, error) {
+	v, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return 0, fmt.Errorf("invalid --cpus value %q (must be > 0, e.g. 0.5, 1.5)", raw)
+	}
+	return v, nil
+}
+
+// nextFlagValue extracts a flag's value from either `--flag=val` or the following argument `--flag val`.
+func nextFlagValue(args []string, idx int, key, inlineVal string, hasEq bool) (string, int, error) {
+	if hasEq {
+		if inlineVal == "" {
+			return "", idx, fmt.Errorf("flag %s requires a non-empty value", key)
+		}
+		return inlineVal, idx, nil
+	}
+	if idx+1 >= len(args) {
+		return "", idx, fmt.Errorf("flag %s requires a value", key)
+	}
+	return args[idx+1], idx + 1, nil
 }
 
 // parseVolumeArg parses a volume string (e.g. ".", "./data:/data:ro", "/host:/container")
@@ -56,21 +152,83 @@ func parseRunConfig(args []string) (*RunConfig, error) {
 
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		if arg == "--image" && i+1 < len(args) {
-			cfg.Image = args[i+1]
-			i++
-		} else if strings.HasPrefix(arg, "--image=") {
-			cfg.Image = strings.TrimPrefix(arg, "--image=")
-		} else if (arg == "-w" || arg == "--workdir") && i+1 < len(args) {
-			cfg.Workdir = args[i+1]
-			i++
-		} else if strings.HasPrefix(arg, "-w=") || strings.HasPrefix(arg, "--workdir=") {
-			cfg.Workdir = strings.TrimPrefix(strings.TrimPrefix(arg, "-w="), "--workdir=")
-		} else if arg == "-v" || arg == "--volume" {
-			if i+1 < len(args) && (strings.Contains(args[i+1], ":") || args[i+1] == ".") {
-				volArg := args[i+1]
+		if arg == "--" {
+			cfg.PayloadArgs = args[i+1:]
+			break
+		}
+		if !strings.HasPrefix(arg, "-") {
+			cfg.PayloadArgs = args[i:]
+			break
+		}
+
+		key, inlineVal, hasEq := strings.Cut(arg, "=")
+		switch key {
+		case "--image":
+			val, nextIdx, err := nextFlagValue(args, i, key, inlineVal, hasEq)
+			if err != nil {
+				return nil, err
+			}
+			cfg.Image = val
+			i = nextIdx
+		case "-w", "--workdir":
+			val, nextIdx, err := nextFlagValue(args, i, key, inlineVal, hasEq)
+			if err != nil {
+				return nil, err
+			}
+			cfg.Workdir = val
+			i = nextIdx
+		case "-m", "--memory":
+			val, nextIdx, err := nextFlagValue(args, i, key, inlineVal, hasEq)
+			if err != nil {
+				return nil, err
+			}
+			memBytes, err := parseMemorySize(val)
+			if err != nil {
+				return nil, err
+			}
+			cfg.MemoryLimit = memBytes
+			i = nextIdx
+		case "--pids":
+			val, nextIdx, err := nextFlagValue(args, i, key, inlineVal, hasEq)
+			if err != nil {
+				return nil, err
+			}
+			pidsVal, err := parsePIDsLimit(val)
+			if err != nil {
+				return nil, err
+			}
+			cfg.PIDsLimit = pidsVal
+			i = nextIdx
+		case "-t", "--timeout":
+			val, nextIdx, err := nextFlagValue(args, i, key, inlineVal, hasEq)
+			if err != nil {
+				return nil, err
+			}
+			d, err := parseTimeout(val)
+			if err != nil {
+				return nil, err
+			}
+			cfg.Timeout = d
+			i = nextIdx
+		case "--cpus":
+			val, nextIdx, err := nextFlagValue(args, i, key, inlineVal, hasEq)
+			if err != nil {
+				return nil, err
+			}
+			cpus, err := parseCPUs(val)
+			if err != nil {
+				return nil, err
+			}
+			cfg.CPUs = cpus
+			i = nextIdx
+		case "-v", "--volume":
+			if hasEq {
+				if v := parseVolumeArg(inlineVal); v != "" {
+					cfg.Volumes = append(cfg.Volumes, v)
+				}
+			} else if i+1 < len(args) && (strings.Contains(args[i+1], ":") || args[i+1] == ".") {
 				i++
-				if v := parseVolumeArg(volArg); v != "" {
+				if v := parseVolumeArg(args[i]); v != "" {
 					cfg.Volumes = append(cfg.Volumes, v)
 				}
 			} else {
@@ -78,14 +236,8 @@ func parseRunConfig(args []string) (*RunConfig, error) {
 					cfg.Volumes = append(cfg.Volumes, fmt.Sprintf("%s:/workspace:rw", cwd))
 				}
 			}
-		} else if strings.HasPrefix(arg, "-v=") || strings.HasPrefix(arg, "--volume=") {
-			volArg := strings.TrimPrefix(strings.TrimPrefix(arg, "-v="), "--volume=")
-			if v := parseVolumeArg(volArg); v != "" {
-				cfg.Volumes = append(cfg.Volumes, v)
-			}
-		} else {
-			cfg.PayloadArgs = args[i:]
-			break
+		default:
+			return nil, fmt.Errorf("unknown run flag: %s", arg)
 		}
 	}
 
@@ -106,8 +258,8 @@ func parseRunConfig(args []string) (*RunConfig, error) {
 	return cfg, nil
 }
 
-// newContainerCmd builds the isolated child process command with namespaces, UID/GID maps, and overlay env.
-func newContainerCmd(childArgs []string, overlay *OverlayFS, cfg *RunConfig) *exec.Cmd {
+// newContainerCmd builds the isolated child process command with namespaces, UID/GID maps, overlay env, and sync pipes.
+func newContainerCmd(childArgs []string, overlay *OverlayFS, cfg *RunConfig, readyW, goR *os.File) *exec.Cmd {
 	cmd := exec.Command("/proc/self/exe", append([]string{"child"}, childArgs...)...)
 
 	cmd.SysProcAttr = &syscall.SysProcAttr{
@@ -132,6 +284,7 @@ func newContainerCmd(childArgs []string, overlay *OverlayFS, cfg *RunConfig) *ex
 		"SILO_UPPER="+overlay.UpperDir,
 		"SILO_WORK="+overlay.WorkDir,
 		"SILO_MERGED="+overlay.MergedDir,
+		"SILO_SYNC=1",
 	)
 
 	if len(cfg.Volumes) > 0 {
@@ -143,6 +296,7 @@ func newContainerCmd(childArgs []string, overlay *OverlayFS, cfg *RunConfig) *ex
 		Thought("Storage", "Target working directory: '%s'", cfg.Workdir)
 	}
 
+	cmd.ExtraFiles = []*os.File{readyW, goR}
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -214,26 +368,48 @@ func run(cfg *RunConfig) int {
 		}
 	}
 
-	cmd := newContainerCmd(childArgs, overlay, cfg)
+	readyR, readyW, err := os.Pipe()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Silo Error: Failed to create sync pipe: %v\n", err)
+		return 1
+	}
+	goR, goW, err := os.Pipe()
+	if err != nil {
+		_ = readyR.Close()
+		_ = readyW.Close()
+		fmt.Fprintf(os.Stderr, "Silo Error: Failed to create sync pipe: %v\n", err)
+		return 1
+	}
+
+	cmd := newContainerCmd(childArgs, overlay, cfg, readyW, goR)
 
 	Thought("Namespaces", "Spawning container supervisor with CLONE_NEWUTS | CLONE_NEWPID | CLONE_NEWNS...")
 	if err := cmd.Start(); err != nil {
 		if os.IsPermission(err) && os.Geteuid() != 0 {
 			if offerRootlessAutoFix() {
-				cmd = newContainerCmd(childArgs, overlay, cfg)
+				cmd = newContainerCmd(childArgs, overlay, cfg, readyW, goR)
 				err = cmd.Start()
 			}
 		}
 		if err != nil {
+			_ = readyR.Close()
+			_ = readyW.Close()
+			_ = goR.Close()
+			_ = goW.Close()
 			fmt.Fprintf(os.Stderr, "Error running the run command - %s\n", err)
 			return 1
 		}
 	}
+	_ = readyW.Close()
+	_ = goR.Close()
 	fmt.Fprintf(os.Stderr, "Silo: Container booted successfully (Host PID: %d)\n", cmd.Process.Pid)
 
-	Thought("Cgroups v2", "Allocating cgroup and attaching host PID %d...", cmd.Process.Pid)
-	cleanupCgroup, err := setupCgroup(cmd.Process.Pid)
+	limits := resolveCgroupConfig(cfg)
+	Thought("Cgroups v2", "Allocating cgroup (mem=%sB, pids=%s, cpus=%.2f) for host PID %d...", limits.MemoryLimitBytes, limits.PIDsLimit, limits.CPUs, cmd.Process.Pid)
+	cleanupCgroup, err := setupCgroup(cmd.Process.Pid, limits)
 	if err != nil {
+		_ = readyR.Close()
+		_ = goW.Close()
 		fmt.Fprintf(os.Stderr, "Silo Error: Failed to setup cgroups: %v\n", err)
 		if os.Geteuid() != 0 {
 			fmt.Fprintln(os.Stderr, "Tip: Run 'silo wrench' to inspect Cgroups v2 delegation and systemd user slice readiness.")
@@ -246,8 +422,32 @@ func run(cfg *RunConfig) int {
 		cleanupCgroup()
 	}()
 
+	// Wait for child to finish Go runtime setup + pivot_root, clamp exact pids.max, then release execve.
+	readyBuf := make([]byte, 1)
+	if n, _ := readyR.Read(readyBuf); n == 1 {
+		if err := applyFinalPIDsLimit(cmd.Process.Pid, limits); err != nil {
+			_ = readyR.Close()
+			_ = goW.Close()
+			fmt.Fprintf(os.Stderr, "Silo Error: %v\n", err)
+			_ = cmd.Process.Kill()
+			return 1
+		}
+		_, _ = goW.Write([]byte{1})
+	}
+	_ = readyR.Close()
+	_ = goW.Close()
+
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigChan)
+
+	var timeoutCh <-chan time.Time
+	if cfg.Timeout > 0 {
+		Thought("Limits", "Enforcing execution timeout: %v", cfg.Timeout)
+		timer := time.NewTimer(cfg.Timeout)
+		defer timer.Stop()
+		timeoutCh = timer.C
+	}
 
 	done := make(chan error, 1)
 
@@ -264,6 +464,13 @@ func run(cfg *RunConfig) int {
 		} else {
 			fmt.Fprintln(os.Stderr, "Silo: Container exited cleanly.")
 		}
+
+	case <-timeoutCh:
+		fmt.Fprintf(os.Stderr, "\nSilo: Execution timeout reached (%v). Terminating container PID %d...\n", cfg.Timeout, cmd.Process.Pid)
+		_ = cmd.Process.Kill()
+		<-done
+		reportTimeout(cmd.Process.Pid, cfg.Timeout, limits)
+		return 124
 
 	case sig := <-sigChan:
 		fmt.Fprintf(os.Stderr, "\nSilo: Intercepted %v. Proxying SIGTERM to container PID %d...\n", sig, cmd.Process.Pid)
@@ -286,11 +493,16 @@ func run(cfg *RunConfig) int {
 		}
 	}
 
+	logCPUStats(cmd.Process.Pid, limits)
+
+	catastrophe := inspectCgroup(cmd.Process.Pid, limits)
 	if cmdErr != nil {
-		inspectCgroup(cmd.Process.Pid)
 		if exitError, ok := cmdErr.(*exec.ExitError); ok {
 			return exitError.ExitCode()
 		}
+		return 1
+	}
+	if catastrophe {
 		return 1
 	}
 	return 0

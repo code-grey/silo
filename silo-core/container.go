@@ -199,8 +199,28 @@ func child() {
 
 	path, err := exec.LookPath(os.Args[2])
 	if err != nil {
-		fmt.Printf("Error finding binary: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Error finding binary: %v\n", err)
+		if _, isCatalogImage := ImageCatalog[os.Args[2]]; isCatalogImage {
+			rest := strings.Join(os.Args[3:], " ")
+			if rest == "" {
+				rest = "/bin/sh"
+			}
+			fmt.Fprintf(os.Stderr, "Hint: '%s' is a Silo image name, not an executable. Did you mean: silo run --image %s %s\n",
+				os.Args[2], os.Args[2], rest)
+		}
 		os.Exit(1)
+	}
+
+	// Handshake with host supervisor so final pids.max clamps right before execve collapses Go threads to 1.
+	if os.Getenv("SILO_SYNC") == "1" {
+		readyFD := os.NewFile(3, "silo-ready")
+		goFD := os.NewFile(4, "silo-go")
+		_, _ = readyFD.Write([]byte{1})
+		_ = readyFD.Close()
+		buf := make([]byte, 1)
+		_, _ = goFD.Read(buf)
+		_ = goFD.Close()
+		_ = os.Unsetenv("SILO_SYNC")
 	}
 
 	Thought("Exec", "Invoking syscall.Exec(%s) — Go runtime replaced, payload is PID 1!", path)

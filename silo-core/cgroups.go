@@ -11,21 +11,64 @@ import (
 )
 
 const (
-	memoryLimitBytes = "52428800" // 50 MB
-	pidsLimit        = "50"       // Max 50 processes
+	defaultMemoryLimitBytes = "52428800" // 50 MB
+	defaultPIDsLimit        = "50"       // Max 50 processes
+	cpuPeriodUS             = 100000     // 100ms CFS bandwidth period
 )
+
+// CgroupConfig holds resolved Cgroups v2 limits for a container instance.
+type CgroupConfig struct {
+	MemoryLimitBytes string
+	PIDsLimit        string
+	CPUs             float64
+}
+
+// resolveCgroupConfig fills unset RunConfig resource fields with safe runtime defaults.
+func resolveCgroupConfig(cfg *RunConfig) CgroupConfig {
+	mem := defaultMemoryLimitBytes
+	if cfg != nil && cfg.MemoryLimit != "" {
+		mem = cfg.MemoryLimit
+	}
+	pids := defaultPIDsLimit
+	if cfg != nil && cfg.PIDsLimit != "" {
+		pids = cfg.PIDsLimit
+	}
+	var cpus float64
+	if cfg != nil && cfg.CPUs > 0 {
+		cpus = cfg.CPUs
+	}
+	return CgroupConfig{
+		MemoryLimitBytes: mem,
+		PIDsLimit:        pids,
+		CPUs:             cpus,
+	}
+}
+
+// formatCPUMaxQuota converts a fractional core limit into Cgroups v2 `cpu.max` format (`<quota> <period>`).
+func formatCPUMaxQuota(cpus float64) string {
+	quota := int64(cpus * float64(cpuPeriodUS))
+	if quota < 1000 {
+		quota = 1000 // Linux kernel minimum cpu.max quota is 1000 usec
+	}
+	return fmt.Sprintf("%d %d", quota, cpuPeriodUS)
+}
 
 // CrashReport is the machine-readable post-mortem record saved on container crashes
 type CrashReport struct {
-	Timestamp        string `json:"timestamp"`
-	ContainerPID     int    `json:"container_pid"`
-	FailureReason    string `json:"failure_reason"`
-	MemoryLimitBytes string `json:"memory_limit_bytes"`
-	PeakMemoryBytes  string `json:"peak_memory_bytes"`
-	OOMKills         int    `json:"oom_kills"`
-	LimitHitMax      string `json:"limit_hit_max,omitempty"`
-	PIDsLimit        string `json:"pids_limit,omitempty"`
-	PIDsMaxHits      int    `json:"pids_max_hits,omitempty"`
+	Timestamp        string  `json:"timestamp"`
+	ContainerPID     int     `json:"container_pid"`
+	FailureReason    string  `json:"failure_reason"`
+	MemoryLimitBytes string  `json:"memory_limit_bytes"`
+	PeakMemoryBytes  string  `json:"peak_memory_bytes"`
+	OOMKills         int     `json:"oom_kills"`
+	LimitHitMax      string  `json:"limit_hit_max,omitempty"`
+	PIDsLimit        string  `json:"pids_limit,omitempty"`
+	PIDsMaxHits      int     `json:"pids_max_hits,omitempty"`
+	CPUsLimit        float64 `json:"cpus_limit,omitempty"`
+	TimeoutDuration  string  `json:"timeout_duration,omitempty"`
+	CPUUsageUsec     int64   `json:"cpu_usage_usec,omitempty"`
+	CPUThrottledNr   int64   `json:"cpu_throttled_nr,omitempty"`
+	CPUThrottledUsec int64   `json:"cpu_throttled_usec,omitempty"`
 }
 
 // GetRuntimeDir returns a user-isolated path for ephemeral instances and crash dumps
@@ -51,7 +94,7 @@ func GetCgroupBaseDir() string {
 	return "/sys/fs/cgroup"
 }
 
-// ensureSubtreeControllers ensures base cgroup exports memory and pids to children
+// ensureSubtreeControllers ensures base cgroup exports cpu, memory, and pids to children
 func ensureSubtreeControllers() {
 	subtreePath := filepath.Join(GetCgroupBaseDir(), "cgroup.subtree_control")
 	data, err := os.ReadFile(subtreePath)
@@ -60,18 +103,17 @@ func ensureSubtreeControllers() {
 	}
 	content := string(data)
 	var toEnable []string
-	if !strings.Contains(content, "memory") {
-		toEnable = append(toEnable, "+memory")
-	}
-	if !strings.Contains(content, "pids") {
-		toEnable = append(toEnable, "+pids")
+	for _, ctrl := range []string{"cpu", "memory", "pids"} {
+		if !strings.Contains(content, ctrl) {
+			toEnable = append(toEnable, "+"+ctrl)
+		}
 	}
 	if len(toEnable) > 0 {
 		_ = os.WriteFile(subtreePath, []byte(strings.Join(toEnable, " ")), 0644)
 	}
 }
 
-func setupCgroup(pid int) (func(), error) {
+func setupCgroup(pid int, limits CgroupConfig) (func(), error) {
 	ensureSubtreeControllers()
 
 	cgroupDir := filepath.Join(GetCgroupBaseDir(), fmt.Sprintf("silo-%d", pid))
@@ -89,8 +131,8 @@ func setupCgroup(pid int) (func(), error) {
 		_ = os.Remove(cgroupDir)
 	}
 
-	// 2. Set memory limit (50 MB)
-	if err := os.WriteFile(filepath.Join(cgroupDir, "memory.max"), []byte(memoryLimitBytes), 0644); err != nil {
+	// 2. Set memory limit (default 50 MB or custom -m/--memory)
+	if err := os.WriteFile(filepath.Join(cgroupDir, "memory.max"), []byte(limits.MemoryLimitBytes), 0644); err != nil {
 		cleanup()
 		return nil, fmt.Errorf("failed to set memory.max: %w", err)
 	}
@@ -98,10 +140,27 @@ func setupCgroup(pid int) (func(), error) {
 	// Disable swap escape (memory.swap.max = 0)
 	_ = os.WriteFile(filepath.Join(cgroupDir, "memory.swap.max"), []byte("0"), 0644)
 
-	// 3. Set pids limit (50)
-	_ = os.WriteFile(filepath.Join(cgroupDir, "pids.max"), []byte(pidsLimit), 0644)
+	// 3. Set pids limit with a temporary initialization floor (>= 32) so Go child runtime
+	// threads can finish pivot_root before applyFinalPIDsLimit clamps to exact limits.PIDsLimit.
+	initPids := limits.PIDsLimit
+	if n, err := strconv.Atoi(limits.PIDsLimit); err == nil && n < 32 {
+		initPids = "32"
+	}
+	if err := os.WriteFile(filepath.Join(cgroupDir, "pids.max"), []byte(initPids), 0644); err != nil {
+		cleanup()
+		return nil, fmt.Errorf("failed to set pids.max: %w", err)
+	}
 
-	// 4. Attach container PID to cgroup.procs
+	// 4. Set optional CPU bandwidth limit via cpu.max (--cpus)
+	if limits.CPUs > 0 {
+		quotaVal := formatCPUMaxQuota(limits.CPUs)
+		if err := os.WriteFile(filepath.Join(cgroupDir, "cpu.max"), []byte(quotaVal), 0644); err != nil {
+			cleanup()
+			return nil, fmt.Errorf("failed to set cpu.max (%s): %w", quotaVal, err)
+		}
+	}
+
+	// 5. Attach container PID to cgroup.procs
 	procsPath := filepath.Join(cgroupDir, "cgroup.procs")
 	if err := os.WriteFile(procsPath, []byte(strconv.Itoa(pid)), 0644); err != nil {
 		cleanup()
@@ -109,6 +168,15 @@ func setupCgroup(pid int) (func(), error) {
 	}
 
 	return cleanup, nil
+}
+
+// applyFinalPIDsLimit clamps pids.max to the exact configured value right before child syscall.Exec.
+func applyFinalPIDsLimit(pid int, limits CgroupConfig) error {
+	cgroupDir := filepath.Join(GetCgroupBaseDir(), fmt.Sprintf("silo-%d", pid))
+	if err := os.WriteFile(filepath.Join(cgroupDir, "pids.max"), []byte(limits.PIDsLimit), 0644); err != nil {
+		return fmt.Errorf("failed to clamp pids.max to %s: %w", limits.PIDsLimit, err)
+	}
+	return nil
 }
 
 // saveCrashReport persists the structured post-mortem JSON to the user's runtime crash directory
@@ -131,37 +199,105 @@ func saveCrashReport(report CrashReport) {
 	}
 }
 
-// inspectCgroup analyzes cgroup events and prints a diagnostic post-mortem before teardown
-func inspectCgroup(pid int) {
-	cgroupDir := filepath.Join(GetCgroupBaseDir(), fmt.Sprintf("silo-%d", pid))
-
-	// 1. Check memory events (OOM)
-	eventsData, err := os.ReadFile(filepath.Join(cgroupDir, "memory.events"))
+// readKeyValueFile parses whitespace-delimited `key value` files such as memory.events, pids.events, and cpu.stat.
+func readKeyValueFile(path string) map[string]string {
+	result := make(map[string]string)
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return
+		return result
 	}
+	for _, line := range strings.Split(string(data), "\n") {
+		parts := strings.Fields(line)
+		if len(parts) == 2 {
+			result[parts[0]] = parts[1]
+		}
+	}
+	return result
+}
 
+// readPeakMemory reads memory.peak for a container cgroup, returning "N/A" if unavailable.
+func readPeakMemory(cgroupDir string) string {
 	peakData, _ := os.ReadFile(filepath.Join(cgroupDir, "memory.peak"))
 	peakStr := strings.TrimSpace(string(peakData))
 	if peakStr == "" {
-		peakStr = "N/A"
+		return "N/A"
+	}
+	return peakStr
+}
+
+// readCPUStatMetrics extracts CPU usage and CFS throttling counters from cpu.stat.
+func readCPUStatMetrics(cgroupDir string) (usageUsec, nrThrottled, throttledUsec int64) {
+	stats := readKeyValueFile(filepath.Join(cgroupDir, "cpu.stat"))
+	usageUsec, _ = strconv.ParseInt(stats["usage_usec"], 10, 64)
+	nrThrottled, _ = strconv.ParseInt(stats["nr_throttled"], 10, 64)
+	throttledUsec, _ = strconv.ParseInt(stats["throttled_usec"], 10, 64)
+	return usageUsec, nrThrottled, throttledUsec
+}
+
+// logCPUStats prints Cgroups v2 cpu.stat telemetry to stderr when CPU limits are active.
+func logCPUStats(pid int, limits CgroupConfig) {
+	if limits.CPUs <= 0 {
+		return
+	}
+	cgroupDir := filepath.Join(GetCgroupBaseDir(), fmt.Sprintf("silo-%d", pid))
+	stats := readKeyValueFile(filepath.Join(cgroupDir, "cpu.stat"))
+	if len(stats) == 0 {
+		return
+	}
+	Thought("Cgroups v2", "CPU telemetry (quota %.2f cores): usage=%sµs (user=%sµs, sys=%sµs), throttled=%sx (%sµs)",
+		limits.CPUs, stats["usage_usec"], stats["user_usec"], stats["system_usec"], stats["nr_throttled"], stats["throttled_usec"])
+}
+
+// reportTimeout emits a TIME_LIMIT_EXCEEDED catastrophe post-mortem and structured JSON crash dump.
+func reportTimeout(pid int, timeout time.Duration, limits CgroupConfig) {
+	cgroupDir := filepath.Join(GetCgroupBaseDir(), fmt.Sprintf("silo-%d", pid))
+	peakStr := readPeakMemory(cgroupDir)
+	usageUsec, nrThrottled, throttledUsec := readCPUStatMetrics(cgroupDir)
+
+	fmt.Fprintln(os.Stderr, "\n================== SILO CATASTROPHE POST-MORTEM ==================")
+	fmt.Fprintln(os.Stderr, "CRITICAL: Container exceeded wall-clock timeout (TIME_LIMIT_EXCEEDED)!")
+	fmt.Fprintf(os.Stderr, "• Timeout Limit : %v\n", timeout)
+	fmt.Fprintf(os.Stderr, "• Peak Memory   : %s bytes\n", peakStr)
+	if usageUsec > 0 {
+		fmt.Fprintf(os.Stderr, "• CPU Consumed  : %d µs (throttled %d times / %d µs)\n", usageUsec, nrThrottled, throttledUsec)
+	}
+	fmt.Fprintln(os.Stderr, "==================================================================")
+
+	saveCrashReport(CrashReport{
+		Timestamp:        time.Now().UTC().Format(time.RFC3339),
+		ContainerPID:     pid,
+		FailureReason:    "TIME_LIMIT_EXCEEDED",
+		MemoryLimitBytes: limits.MemoryLimitBytes,
+		PeakMemoryBytes:  peakStr,
+		PIDsLimit:        limits.PIDsLimit,
+		CPUsLimit:        limits.CPUs,
+		TimeoutDuration:  timeout.String(),
+		CPUUsageUsec:     usageUsec,
+		CPUThrottledNr:   nrThrottled,
+		CPUThrottledUsec: throttledUsec,
+	})
+}
+
+// inspectCgroup analyzes cgroup events and prints a diagnostic post-mortem before teardown.
+// Returns true if a resource catastrophe (OOM kill or PID ceiling breach) was recorded.
+func inspectCgroup(pid int, limits CgroupConfig) bool {
+	cgroupDir := filepath.Join(GetCgroupBaseDir(), fmt.Sprintf("silo-%d", pid))
+
+	events := readKeyValueFile(filepath.Join(cgroupDir, "memory.events"))
+	if len(events) == 0 {
+		return false
 	}
 
-	events := make(map[string]string)
-	for _, line := range strings.Split(string(eventsData), "\n") {
-		parts := strings.Fields(line)
-		if len(parts) == 2 {
-			events[parts[0]] = parts[1]
-		}
-	}
+	peakStr := readPeakMemory(cgroupDir)
+	usageUsec, nrThrottled, throttledUsec := readCPUStatMetrics(cgroupDir)
 
-	oomKillsStr := events["oom_kill"]
-	oomKillsCount, _ := strconv.Atoi(oomKillsStr)
+	oomKillsCount, _ := strconv.Atoi(events["oom_kill"])
 	if oomKillsCount > 0 {
 		maxHits := events["max"]
+		memBytesInt, _ := strconv.ParseInt(limits.MemoryLimitBytes, 10, 64)
 		fmt.Fprintln(os.Stderr, "\n================== SILO CATASTROPHE POST-MORTEM ==================")
 		fmt.Fprintln(os.Stderr, "CRITICAL: Container was terminated by the Linux OOM Killer!")
-		fmt.Fprintf(os.Stderr, "• Failure Cause : Memory ceiling exceeded (%s bytes / ~50 MB)\n", memoryLimitBytes)
+		fmt.Fprintf(os.Stderr, "• Failure Cause : Memory ceiling exceeded (%s bytes / %s)\n", limits.MemoryLimitBytes, formatBytes(memBytesInt))
 		fmt.Fprintf(os.Stderr, "• Peak Memory   : %s bytes\n", peakStr)
 		fmt.Fprintf(os.Stderr, "• OOM Kills     : %d\n", oomKillsCount)
 		if maxHits != "" {
@@ -169,47 +305,46 @@ func inspectCgroup(pid int) {
 		}
 		fmt.Fprintln(os.Stderr, "==================================================================")
 
-		// Save structured JSON for automated pipelines & autograders
 		saveCrashReport(CrashReport{
 			Timestamp:        time.Now().UTC().Format(time.RFC3339),
 			ContainerPID:     pid,
 			FailureReason:    "OUT_OF_MEMORY_KILL",
-			MemoryLimitBytes: memoryLimitBytes,
+			MemoryLimitBytes: limits.MemoryLimitBytes,
 			PeakMemoryBytes:  peakStr,
 			OOMKills:         oomKillsCount,
 			LimitHitMax:      maxHits,
+			CPUsLimit:        limits.CPUs,
+			CPUUsageUsec:     usageUsec,
+			CPUThrottledNr:   nrThrottled,
+			CPUThrottledUsec: throttledUsec,
 		})
-		return
+		return true
 	}
 
 	// 2. Check PIDs events (Fork bomb protection)
-	pidsData, err := os.ReadFile(filepath.Join(cgroupDir, "pids.events"))
-	if err == nil {
-		pidsEvents := make(map[string]string)
-		for _, line := range strings.Split(string(pidsData), "\n") {
-			parts := strings.Fields(line)
-			if len(parts) == 2 {
-				pidsEvents[parts[0]] = parts[1]
-			}
-		}
-		pidsHits, _ := strconv.Atoi(pidsEvents["max"])
-		if pidsHits > 0 {
-			fmt.Fprintln(os.Stderr, "\n================== SILO CATASTROPHE POST-MORTEM ==================")
-			fmt.Fprintln(os.Stderr, "WARNING: Process creation limit was breached (Fork Bomb Prevention)!")
-			fmt.Fprintf(os.Stderr, "• Process Limit : %s max processes\n", pidsLimit)
-			fmt.Fprintf(os.Stderr, "• Breached Count: %d times fork() failed\n", pidsHits)
-			fmt.Fprintln(os.Stderr, "==================================================================")
+	pidsEvents := readKeyValueFile(filepath.Join(cgroupDir, "pids.events"))
+	pidsHits, _ := strconv.Atoi(pidsEvents["max"])
+	if pidsHits > 0 {
+		fmt.Fprintln(os.Stderr, "\n================== SILO CATASTROPHE POST-MORTEM ==================")
+		fmt.Fprintln(os.Stderr, "WARNING: Process creation limit was breached (Fork Bomb Prevention)!")
+		fmt.Fprintf(os.Stderr, "• Process Limit : %s max processes\n", limits.PIDsLimit)
+		fmt.Fprintf(os.Stderr, "• Breached Count: %d times fork() failed\n", pidsHits)
+		fmt.Fprintln(os.Stderr, "==================================================================")
 
-			saveCrashReport(CrashReport{
-				Timestamp:        time.Now().UTC().Format(time.RFC3339),
-				ContainerPID:     pid,
-				FailureReason:    "PID_LIMIT_BREACHED",
-				PIDsLimit:        pidsLimit,
-				PIDsMaxHits:      pidsHits,
-				PeakMemoryBytes:  peakStr,
-				MemoryLimitBytes: memoryLimitBytes,
-			})
-			return
-		}
+		saveCrashReport(CrashReport{
+			Timestamp:        time.Now().UTC().Format(time.RFC3339),
+			ContainerPID:     pid,
+			FailureReason:    "PID_LIMIT_BREACHED",
+			PIDsLimit:        limits.PIDsLimit,
+			PIDsMaxHits:      pidsHits,
+			PeakMemoryBytes:  peakStr,
+			MemoryLimitBytes: limits.MemoryLimitBytes,
+			CPUsLimit:        limits.CPUs,
+			CPUUsageUsec:     usageUsec,
+			CPUThrottledNr:   nrThrottled,
+			CPUThrottledUsec: throttledUsec,
+		})
+		return true
 	}
+	return false
 }

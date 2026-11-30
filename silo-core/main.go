@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-const Version = "v0.4.1"
+const Version = "v0.4.2"
 
 func usage(exitCode int) {
 	fmt.Printf("Silo Container Runtime %s (%s/%s)\n", Version, runtime.GOOS, runtime.GOARCH)
@@ -27,7 +27,11 @@ func usage(exitCode int) {
 	fmt.Println("Flags for 'run':")
 	fmt.Println("  -v, --volume [host:target[:ro]]   Bind mount host directory (bare -v auto-binds pwd to /workspace)")
 	fmt.Println("  -w, --workdir <path>              Set initial working directory inside container")
-	fmt.Println("  --image <name>                    Explicitly specify base image (e.g. alpine, debian, python, node)")
+	fmt.Println("      --image <name>                Explicitly specify base image (e.g. alpine, debian, python, node)")
+	fmt.Println("  -m, --memory <size>               Set container RAM limit (e.g. 512k, 128m, 1g; default 50m)")
+	fmt.Println("      --pids <count>                Set maximum process ceiling (default 50)")
+	fmt.Println("  -t, --timeout <duration>          Enforce wall-clock execution timeout (e.g. 2s, 500ms)")
+	fmt.Println("      --cpus <quota>                Cap CPU bandwidth in cores via cpu.max (e.g. 0.5, 1.5)")
 	fmt.Println()
 	fmt.Println("Flags for 'purge':")
 	fmt.Println("  --all                             Purge images, instances, and crash dumps (default)")
