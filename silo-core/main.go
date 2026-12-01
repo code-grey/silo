@@ -138,6 +138,9 @@ func main() {
 		os.Exit(runWrench(args))
 
 	case "__probe-userns":
+		if len(args) == 1 {
+			os.Exit(runRootlessProbe(args[0]))
+		}
 		os.Exit(0)
 
 	case "__synth":
@@ -160,6 +163,7 @@ func main() {
 		if strings.HasPrefix(cmd, "-") || strings.Contains(cmd, "/") || strings.Contains(cmd, ".") {
 			cfg, err := parseRunConfig(os.Args[1:])
 			if err == nil {
+				ensureUserScope()
 				os.Exit(run(cfg))
 			}
 		}

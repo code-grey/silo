@@ -379,6 +379,33 @@ func TestE2E_CLI_Commands(t *testing.T) {
 			t.Errorf("Expected silo mon non-TTY guard failure, got code=%d stderr=%s", nonTTYCode, nonTTYStderr)
 		}
 	})
+
+	t.Run("Wrench_Detects_Unprofiled_Binary", func(t *testing.T) {
+		if data, err := os.ReadFile("/proc/sys/kernel/apparmor_restrict_unprivileged_userns"); err != nil || strings.TrimSpace(string(data)) != "1" {
+			t.Skip("Host does not restrict unprivileged userns via AppArmor")
+		}
+
+		// Copy silo binary to a temporary path outside /etc/apparmor.d/silo and ensure wrench catches it
+		srcBytes, err := os.ReadFile(siloBinaryPath(t))
+		if err != nil {
+			t.Fatalf("Failed reading silo binary: %v", err)
+		}
+		unprofiled := filepath.Join(t.TempDir(), "silo-unprofiled")
+		if err := os.WriteFile(unprofiled, srcBytes, 0755); err != nil {
+			t.Fatalf("Failed writing unprofiled binary: %v", err)
+		}
+
+		cmd := exec.Command(unprofiled, "wrench", "check")
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &out
+		if err := cmd.Run(); err == nil {
+			t.Fatalf("Expected unprofiled binary wrench check to FAIL, but it exited 0!\nOutput:\n%s", out.String())
+		}
+		if !strings.Contains(out.String(), "AppArmor Policy") || !strings.Contains(out.String(), "[✗]") {
+			t.Errorf("Expected [✗] failure for AppArmor Policy in wrench output, got:\n%s", out.String())
+		}
+	})
 }
 
 // =========================================================================
