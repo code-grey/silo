@@ -106,10 +106,13 @@ func ensureSubtreeControllers() {
 	if err != nil {
 		return
 	}
-	content := string(data)
+	present := make(map[string]bool)
+	for _, field := range strings.Fields(string(data)) {
+		present[field] = true
+	}
 	var toEnable []string
 	for _, ctrl := range []string{"cpu", "memory", "pids"} {
-		if !strings.Contains(content, ctrl) {
+		if !present[ctrl] {
 			toEnable = append(toEnable, "+"+ctrl)
 		}
 	}
@@ -131,9 +134,13 @@ func setupCgroup(pid int, limits CgroupConfig) (func(), error) {
 	cleanup := func() {
 		// Kill all remaining processes in the cgroup (Linux 5.14+)
 		_ = os.WriteFile(filepath.Join(cgroupDir, "cgroup.kill"), []byte("1"), 0644)
-		// Small breather to let kernel reap
-		time.Sleep(10 * time.Millisecond)
-		_ = os.Remove(cgroupDir)
+		for _, delay := range []time.Duration{2, 5, 10, 25, 50} {
+			time.Sleep(delay * time.Millisecond)
+			err := os.Remove(cgroupDir)
+			if err == nil || os.IsNotExist(err) {
+				return
+			}
+		}
 	}
 
 	// 2. Set memory limit (default 50 MB or custom -m/--memory)
@@ -142,8 +149,9 @@ func setupCgroup(pid int, limits CgroupConfig) (func(), error) {
 		return nil, fmt.Errorf("failed to set memory.max: %w", err)
 	}
 
-	// Disable swap escape (memory.swap.max = 0)
+	// Disable swap escape and kill the whole cgroup together on OOM
 	_ = os.WriteFile(filepath.Join(cgroupDir, "memory.swap.max"), []byte("0"), 0644)
+	_ = os.WriteFile(filepath.Join(cgroupDir, "memory.oom.group"), []byte("1"), 0644)
 
 	// 3. Set pids limit with a temporary initialization floor (>= 32) so Go child runtime
 	// threads can finish pivot_root before applyFinalPIDsLimit clamps to exact limits.PIDsLimit.

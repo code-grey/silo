@@ -113,7 +113,14 @@ func mountVolumes(mergedDir, volumeSpec string) error {
 			mode = "ro"
 		}
 
-		targetPath := filepath.Join(mergedDir, containerPath)
+		cleanTarget := strings.TrimLeft(filepath.Clean("/"+containerPath), "/")
+		targetPath := filepath.Join(mergedDir, cleanTarget)
+		if !isWithinDir(mergedDir, targetPath) {
+			return fmt.Errorf("volume mount target escapes rootfs: %s", containerPath)
+		}
+		if err := ensureSafeArchiveAncestors(mergedDir, targetPath); err != nil {
+			return fmt.Errorf("unsafe volume mount target %s: %w", containerPath, err)
+		}
 		if err := os.MkdirAll(targetPath, 0755); err != nil {
 			return fmt.Errorf("failed to create volume mount point %s: %w", targetPath, err)
 		}
@@ -144,36 +151,39 @@ func child() {
 
 	Thought("UTSNamespace", "Setting isolated container hostname to 'silo-container'.")
 	if err := syscall.Sethostname([]byte("silo-container")); err != nil {
-		fmt.Printf("Setting hostname failed: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Warning: setting hostname failed: %v\n", err)
 	}
 
 	mergedDir := os.Getenv("SILO_MERGED")
-	if mergedDir != "" {
-		overlay := &OverlayFS{
-			InstanceDir: os.Getenv("SILO_INSTANCE"),
-			LowerDir:    os.Getenv("SILO_LOWER"),
-			UpperDir:    os.Getenv("SILO_UPPER"),
-			WorkDir:     os.Getenv("SILO_WORK"),
-			MergedDir:   mergedDir,
-		}
-		Thought("OverlayFS", "Stacking lowerdir (read-only) + upperdir (ephemeral) onto %s", overlay.MergedDir)
-		if err := overlay.Mount(); err != nil {
-			panic(fmt.Sprintf("OverlayFS mount failed: %v", err))
-		}
-	} else {
-		mergedDir = "/tmp/silo-container/rootfs"
+	if mergedDir == "" {
+		fmt.Fprintln(os.Stderr, "Silo Child Error: SILO_MERGED not set")
+		os.Exit(1)
+	}
+	overlay := &OverlayFS{
+		InstanceDir: os.Getenv("SILO_INSTANCE"),
+		LowerDir:    os.Getenv("SILO_LOWER"),
+		UpperDir:    os.Getenv("SILO_UPPER"),
+		WorkDir:     os.Getenv("SILO_WORK"),
+		MergedDir:   mergedDir,
+	}
+	Thought("OverlayFS", "Stacking lowerdir (read-only) + upperdir (ephemeral) onto %s", overlay.MergedDir)
+	if err := overlay.Mount(); err != nil {
+		fmt.Fprintf(os.Stderr, "Silo Child Error: OverlayFS mount failed: %v\n", err)
+		os.Exit(1)
 	}
 
 	// Mount any requested host volumes into mergedDir before pivot_root
 	if volSpec := os.Getenv("SILO_VOLUMES"); volSpec != "" {
 		if err := mountVolumes(mergedDir, volSpec); err != nil {
-			panic(fmt.Sprintf("Volume mount failed: %v", err))
+			fmt.Fprintf(os.Stderr, "Silo Child Error: Volume mount failed: %v\n", err)
+			os.Exit(1)
 		}
 	}
 
 	// Setup /dev virtual filesystem with safe device nodes & /dev/shm before pivot_root
 	if err := setupDev(mergedDir); err != nil {
-		panic(fmt.Sprintf("setup /dev failed: %v", err))
+		fmt.Fprintf(os.Stderr, "Silo Child Error: setup /dev failed: %v\n", err)
+		os.Exit(1)
 	}
 
 	// Setup /proc filesystem inside rootfs before pivot_root
@@ -181,19 +191,22 @@ func child() {
 	_ = os.MkdirAll(procDir, 0755)
 	Thought("ProcFS", "Mounting fresh /proc virtual filesystem inside rootfs before pivot_root...")
 	if err := syscall.Mount("proc", procDir, "proc", syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, ""); err != nil {
-		panic(fmt.Sprintf("mount proc failed: %v", err))
+		fmt.Fprintf(os.Stderr, "Silo Child Error: mount proc failed: %v\n", err)
+		os.Exit(1)
 	}
 
 	Thought("pivot_root", "Swapping container root to %s and detaching old root.", mergedDir)
 	if err := pivotRoot(mergedDir); err != nil {
-		panic(fmt.Sprintf("PivotRoot failed: %v (Ensure target rootfs exists at %s)", err, mergedDir))
+		fmt.Fprintf(os.Stderr, "Silo Child Error: PivotRoot failed: %v (Ensure target rootfs exists at %s)\n", err, mergedDir)
+		os.Exit(1)
 	}
 
 	// Switch to requested working directory if provided
 	if workdir := os.Getenv("SILO_WORKDIR"); workdir != "" {
 		Thought("Workdir", "Switching working directory to '%s'", workdir)
 		if err := syscall.Chdir(workdir); err != nil {
-			fmt.Printf("Warning: failed to chdir to %s: %v\n", workdir, err)
+			fmt.Fprintf(os.Stderr, "Silo Error: failed to enter working directory %q: %v\n", workdir, err)
+			os.Exit(1)
 		}
 	}
 
@@ -229,7 +242,7 @@ func child() {
 
 	Thought("Exec", "Invoking syscall.Exec(%s) — Go runtime replaced, payload is PID 1!", path)
 	if err := syscall.Exec(path, os.Args[2:], os.Environ()); err != nil {
-		fmt.Printf("Error running syscall.Exec - %s\n", err)
+		fmt.Fprintf(os.Stderr, "Error running syscall.Exec - %s\n", err)
 		os.Exit(1)
 	}
 }

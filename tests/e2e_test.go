@@ -300,6 +300,25 @@ with open("output.txt", "w") as f:
 			t.Errorf("Expected 'Read-only file system' error, got stdout: '%s', stderr: '%s'", stdout, stderr)
 		}
 	})
+
+	t.Run("Host_Script_With_Separate_Volume_And_Unknown_Image_Error", func(t *testing.T) {
+		dataDir := t.TempDir()
+		_ = os.WriteFile(filepath.Join(dataDir, "msg.txt"), []byte("DATA_VISIBLE"), 0644)
+
+		scriptDir := t.TempDir()
+		script := filepath.Join(scriptDir, "build.sh")
+		_ = os.WriteFile(script, []byte("echo SCRIPT_OK:$(cat /data/msg.txt)\n"), 0755)
+
+		stdout, stderr, code := runSilo(t, "", "run", "-v", dataDir+":/data:ro", script)
+		if code != 0 || !strings.Contains(stdout, "SCRIPT_OK:DATA_VISIBLE") {
+			t.Fatalf("Host script with separate -v mount failed (code=%d): stdout=%s stderr=%s", code, stdout, stderr)
+		}
+
+		_, badStderr, badCode := runSilo(t, "", "run", "--image", "pyhton", "/bin/sh")
+		if badCode == 0 || !strings.Contains(badStderr, "unknown image") {
+			t.Errorf("Expected explicit unknown image error, got code=%d stderr=%s", badCode, badStderr)
+		}
+	})
 }
 
 // =========================================================================

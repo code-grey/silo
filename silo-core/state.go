@@ -65,16 +65,44 @@ type FSEntry struct {
 	LayerTag string // "UPPER", "LOWER", "WHITE", "HOST"
 }
 
-// lockedWriter synchronizes concurrent writes from os/exec stdout/stderr pipe goroutines.
+// lockedWriter synchronizes concurrent writes from os/exec stdout/stderr pipe goroutines
+// while enforcing a maximum capture cap so runaway output cannot exhaust host disk.
 type lockedWriter struct {
-	mu sync.Mutex
-	w  io.Writer
+	mu        sync.Mutex
+	w         io.Writer
+	maxBytes  int64
+	written   int64
+	truncated bool
 }
 
 func (lw *lockedWriter) Write(p []byte) (int, error) {
 	lw.mu.Lock()
 	defer lw.mu.Unlock()
-	return lw.w.Write(p)
+	if lw.maxBytes > 0 {
+		remaining := lw.maxBytes - lw.written
+		if remaining <= 0 {
+			if !lw.truncated {
+				lw.truncated = true
+				_, _ = lw.w.Write([]byte("\n[silo] log output truncated (10 MiB limit reached)\n"))
+			}
+			return len(p), nil
+		}
+		if int64(len(p)) > remaining {
+			_, err := lw.w.Write(p[:remaining])
+			lw.written += remaining
+			if !lw.truncated {
+				lw.truncated = true
+				_, _ = lw.w.Write([]byte("\n[silo] log output truncated (10 MiB limit reached)\n"))
+			}
+			if err != nil {
+				return 0, err
+			}
+			return len(p), nil
+		}
+	}
+	n, err := lw.w.Write(p)
+	lw.written += int64(n)
+	return n, err
 }
 
 // GetStateDir returns the directory holding live container state files.
@@ -90,7 +118,7 @@ func GetLogsDir() string {
 // saveContainerState persists live metadata for a booted container.
 func saveContainerState(state ContainerState) {
 	dir := GetStateDir()
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return
 	}
 	data, err := json.MarshalIndent(state, "", "  ")
@@ -98,7 +126,7 @@ func saveContainerState(state ContainerState) {
 		return
 	}
 	path := filepath.Join(dir, fmt.Sprintf("state-%d.json", state.PID))
-	_ = os.WriteFile(path, data, 0644)
+	_ = os.WriteFile(path, data, 0600)
 }
 
 // removeContainerState deletes the live state manifest when a container exits.
@@ -242,16 +270,62 @@ func collectRecentCrashes(limit int) []CrashReport {
 	return reports
 }
 
-// readLogTail reads up to the last maxLines lines from a container log file.
+// sanitizeTerminalText strips ANSI/OSC escape sequences and control bytes from container logs
+// so untrusted output rendered inside `silo mon` cannot manipulate the host terminal.
+func sanitizeTerminalText(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch == 0x1b {
+			if i+1 < len(s) && s[i+1] == '[' {
+				i += 2
+				for i < len(s) && !(s[i] >= 0x40 && s[i] <= 0x7e) {
+					i++
+				}
+				continue
+			}
+			if i+1 < len(s) && s[i+1] == ']' {
+				i += 2
+				for i < len(s) && s[i] != 0x07 && !(s[i] == '\\' && i > 0 && s[i-1] == 0x1b) {
+					i++
+				}
+				continue
+			}
+			continue
+		}
+		if ch < 0x20 && ch != '\n' && ch != '\t' {
+			continue
+		}
+		if ch == 0x7f {
+			continue
+		}
+		b.WriteByte(ch)
+	}
+	return b.String()
+}
+
+// readLogTail reads only the trailing 64 KiB window of a container log file and returns up to maxLines lines.
 func readLogTail(logPath string, maxLines int) []string {
 	if logPath == "" {
 		return nil
 	}
-	data, err := os.ReadFile(logPath)
+	f, err := os.Open(logPath)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+
+	const tailWindow int64 = 64 * 1024
+	if info, err := f.Stat(); err == nil && info.Size() > tailWindow {
+		_, _ = f.Seek(info.Size()-tailWindow, io.SeekStart)
+	}
+	data, err := io.ReadAll(f)
 	if err != nil {
 		return nil
 	}
 	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	text = sanitizeTerminalText(text)
 	text = strings.TrimRight(text, "\n")
 	if text == "" {
 		return nil

@@ -59,11 +59,29 @@ func TestStatePersistenceAndDeadPruning(t *testing.T) {
 func TestReadLogTail(t *testing.T) {
 	tmp := t.TempDir()
 	logFile := filepath.Join(tmp, "test.log")
-	_ = os.WriteFile(logFile, []byte("line1\nline2\nline3\nline4\n"), 0644)
+	_ = os.WriteFile(logFile, []byte("line1\nline2\n\x1b[31mline3\x1b[0m\nline4\n"), 0644)
 
 	lines := readLogTail(logFile, 2)
 	if len(lines) != 2 || lines[0] != "line3" || lines[1] != "line4" {
 		t.Errorf("readLogTail(..., 2) = %v, want [line3 line4]", lines)
+	}
+}
+
+func TestLockedWriterLogCap(t *testing.T) {
+	tmp := t.TempDir()
+	logFile := filepath.Join(tmp, "cap.log")
+	f, err := os.Create(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lw := &lockedWriter{w: f, maxBytes: 16}
+	_, _ = lw.Write([]byte("12345678901234567890"))
+	_, _ = lw.Write([]byte("more-ignored-output"))
+	_ = f.Close()
+
+	data, _ := os.ReadFile(logFile)
+	if !strings.HasPrefix(string(data), "1234567890123456") || !strings.Contains(string(data), "truncated") {
+		t.Errorf("unexpected capped log output: %q", string(data))
 	}
 }
 

@@ -98,7 +98,7 @@ func main() {
 		ensureUserScope()
 		cfg, err := parseRunConfig(args)
 		if err != nil {
-			fmt.Printf("Silo Error: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Silo Error: %v\n", err)
 			os.Exit(1)
 		}
 		os.Exit(run(cfg))
@@ -126,7 +126,7 @@ func main() {
 				case "-f", "--force":
 					flags.Force = true
 				default:
-					fmt.Printf("Unknown purge flag: %s\n", arg)
+					fmt.Fprintf(os.Stderr, "Unknown purge flag: %s\n", arg)
 					os.Exit(1)
 				}
 			}
@@ -151,8 +151,21 @@ func main() {
 		}
 		os.Exit(runSynthChild(args[0], args[1]))
 
-	case "version", "-v", "--version":
+	case "version", "--version":
 		printVersion()
+
+	case "-v":
+		if len(args) == 0 {
+			printVersion()
+		} else {
+			cfg, err := parseRunConfig(os.Args[1:])
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Silo Error: %v\n", err)
+				os.Exit(1)
+			}
+			ensureUserScope()
+			os.Exit(run(cfg))
+		}
 
 	case "help", "-h", "--help":
 		usage(0)
@@ -164,10 +177,12 @@ func main() {
 		// If user typed: `silo ./app.py` or `silo /bin/sh` without `run`, allow running directly
 		if strings.HasPrefix(cmd, "-") || strings.Contains(cmd, "/") || strings.Contains(cmd, ".") {
 			cfg, err := parseRunConfig(os.Args[1:])
-			if err == nil {
-				ensureUserScope()
-				os.Exit(run(cfg))
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Silo Error: %v\n", err)
+				os.Exit(1)
 			}
+			ensureUserScope()
+			os.Exit(run(cfg))
 		}
 		usage(1)
 	}

@@ -358,3 +358,24 @@ func TestPurgeInactiveDirEntriesSkipsActive(t *testing.T) {
 		t.Errorf("stale directory should be deleted")
 	}
 }
+
+func TestVolumeParsingAndHostPayloadMapping(t *testing.T) {
+	dir := t.TempDir()
+	cfg, err := parseRunConfig([]string{"-v", dir, "/bin/sh"})
+	if err != nil {
+		t.Fatalf("parseRunConfig(-v dir /bin/sh) error: %v", err)
+	}
+	if len(cfg.Volumes) != 1 || !strings.HasPrefix(cfg.Volumes[0], dir+":/workspace:") {
+		t.Errorf("expected directory argument to be consumed as /workspace volume, got %v", cfg.Volumes)
+	}
+	if len(cfg.PayloadArgs) != 1 || cfg.PayloadArgs[0] != "/bin/sh" {
+		t.Errorf("PayloadArgs = %v, want [/bin/sh]", cfg.PayloadArgs)
+	}
+
+	scriptInVol := filepath.Join(dir, "build.sh")
+	_ = os.WriteFile(scriptInVol, []byte("#!/bin/sh\necho ok\n"), 0755)
+	mapped, ok := mapHostPayloadToVolume(scriptInVol, cfg.Volumes)
+	if !ok || mapped != "/workspace/build.sh" {
+		t.Errorf("mapHostPayloadToVolume = (%q, %v), want (/workspace/build.sh, true)", mapped, ok)
+	}
+}

@@ -54,36 +54,37 @@ type hostMonSummary struct {
 
 // monModel holds the Bubble Tea v2 state for `silo mon`.
 type monModel struct {
-	width          int
-	height         int
-	tickCount      int
-	now            time.Time
-	host           hostMonSummary
-	containers     []LiveContainerSnapshot
-	crashes        []CrashReport
-	prevCPU        map[int]cpuSample
-	cpuPercent     map[int]float64
-	cpuHistory     map[int][]float64
-	memHistory     map[int][]float64
-	hostPrevCPU    cpuSample
-	hostCPUPct     float64
-	hostCPUHist    []float64
-	hostMemHist    []float64
-	hostMemCur     int64
-	hostMemAnon    int64
-	hostMemFile    int64
-	hostMemKernel  int64
-	selectedIdx    int
-	crashIdx       int
-	focus          int
-	fsRelPath      string
-	fsCursor       int
-	fsUpperOnly    bool
-	fsEntries      []FSEntry
-	launchMenu     bool
-	confirmKillAll bool
-	showHelp       bool
-	statusMsg      string
+	width               int
+	height              int
+	tickCount           int
+	now                 time.Time
+	host                hostMonSummary
+	containers          []LiveContainerSnapshot
+	crashes             []CrashReport
+	prevCPU             map[int]cpuSample
+	cpuPercent          map[int]float64
+	cpuHistory          map[int][]float64
+	memHistory          map[int][]float64
+	hostPrevCPU         cpuSample
+	hostCPUPct          float64
+	hostCPUHist         []float64
+	hostMemHist         []float64
+	hostMemCur          int64
+	hostMemAnon         int64
+	hostMemFile         int64
+	hostMemKernel       int64
+	selectedIdx         int
+	crashIdx            int
+	focus               int
+	fsRelPath           string
+	fsCursor            int
+	fsUpperOnly         bool
+	fsEntries           []FSEntry
+	launchMenu          bool
+	confirmKillAll      bool
+	confirmClearCrashes bool
+	showHelp            bool
+	statusMsg           string
 }
 
 func gatherHostMonSummary() hostMonSummary {
@@ -339,6 +340,23 @@ func (m *monModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
+		if m.confirmClearCrashes {
+			switch key {
+			case "y", "Y", "c":
+				m.confirmClearCrashes = false
+				crashesDir := filepath.Join(GetRuntimeDir(), "crashes")
+				_ = removeAllSafe(crashesDir)
+				_ = os.MkdirAll(crashesDir, 0700)
+				m.refreshTelemetry()
+				m.statusMsg = "Cleared historical crash dumps"
+				return m, nil
+			default:
+				m.confirmClearCrashes = false
+				m.statusMsg = "Clear crash dumps cancelled"
+				return m, nil
+			}
+		}
+
 		if m.launchMenu {
 			switch key {
 			case "esc", "q", "n":
@@ -496,11 +514,11 @@ func (m *monModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case "c":
-			crashesDir := filepath.Join(GetRuntimeDir(), "crashes")
-			_ = removeAllSafe(crashesDir)
-			_ = os.MkdirAll(crashesDir, 0755)
-			m.refreshTelemetry()
-			m.statusMsg = "Cleared historical crash dumps"
+			if len(m.crashes) == 0 {
+				m.statusMsg = "No historical crash dumps to clear"
+				return m, nil
+			}
+			m.confirmClearCrashes = true
 			return m, nil
 		}
 	}
@@ -1027,6 +1045,8 @@ func (m *monModel) View() tea.View {
 	switch {
 	case m.confirmKillAll:
 		footerContent = dangerStyle.Render(" KILL ALL ACTIVE SILO CONTAINERS AND EXIT? Press [y] to confirm, any other key to cancel.")
+	case m.confirmClearCrashes:
+		footerContent = warnStyle.Render(" CLEAR ALL HISTORICAL CRASH DUMPS? Press [y/c] to confirm, any other key to cancel.")
 	case m.launchMenu:
 		footerContent = accentStyle.Render(" LAUNCH DEMO: ") +
 			"[1] Interactive /bin/sh   [2] CPU Throttle (--cpus 0.25)   [3] OOM Ramp (-m 20m)   [4] Timeout (-t 3s)   [Esc] Cancel"

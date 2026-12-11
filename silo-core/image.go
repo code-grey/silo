@@ -153,14 +153,7 @@ func EnsureImage(imageName string) (string, error) {
 
 	spec, exists := ImageCatalog[imageName]
 	if !exists {
-		// Unknown image name: fallback to alpine
-		Thought("Image", "⚠️ Unknown image '%s'. Defaulting to Alpine base.", imageName)
-		imageName = "alpine"
-		spec = ImageCatalog["alpine"]
-		targetRootfs = filepath.Join(imagesBase, "alpine", "rootfs")
-		if isRootfsValid(targetRootfs) {
-			return targetRootfs, nil
-		}
+		return "", fmt.Errorf("unknown image %q (valid catalog images: alpine, debian, ubuntu, python, node, ruby, perl, php, java)", imageName)
 	}
 
 	// Standalone rootfs download (Alpine or Debian/Ubuntu glibc)
@@ -216,9 +209,7 @@ func EnsureImage(imageName string) (string, error) {
 			}
 			Thought("Image", "Synthesizing '%s' image on-demand by installing '%s'...", imageName, spec.ApkPackage)
 			if err := synthesizeLanguageImage(alpineRootfs, targetRootfs, spec.ApkPackage); err != nil {
-				Thought("Image", "⚠️ Dynamic synthesis failed (%v). Falling back to base Alpine.", err)
-				resolved = alpineRootfs
-				return nil
+				return fmt.Errorf("failed to synthesize %q image (%s): %w", imageName, spec.ApkPackage, err)
 			}
 			Thought("Image", "Successfully synthesized and cached '%s' at %s", imageName, targetRootfs)
 			resolved = targetRootfs
