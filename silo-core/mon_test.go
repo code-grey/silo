@@ -54,6 +54,17 @@ func TestStatePersistenceAndDeadPruning(t *testing.T) {
 	if !foundLive {
 		t.Errorf("Expected live PID %d in collectLiveContainers()", livePID)
 	}
+
+	ticks := readProcStartTicks(livePID)
+	if ticks == "" {
+		t.Fatalf("expected non-empty /proc/%d/stat starttime ticks", livePID)
+	}
+	if !isContainerProcessMatch(ContainerState{PID: livePID, StartTicks: ticks}) {
+		t.Errorf("expected isContainerProcessMatch to accept matching StartTicks")
+	}
+	if isContainerProcessMatch(ContainerState{PID: livePID, StartTicks: "999999999999"}) {
+		t.Errorf("expected isContainerProcessMatch to reject reused/mismatched StartTicks")
+	}
 }
 
 func TestReadLogTail(t *testing.T) {
@@ -131,6 +142,19 @@ func TestListContainerFSAndLayerTags(t *testing.T) {
 	}
 	if !foundUpper || !foundWhite {
 		t.Errorf("Expected UPPER and WHITE tags in appEntries, got: %+v", appEntries)
+	}
+
+	outside := t.TempDir()
+	_ = os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("host"), 0644)
+	_ = os.Symlink(outside, filepath.Join(merged, "escape-link"))
+	rootWithLink := listContainerFS(upper, merged, "/", false)
+	for _, e := range rootWithLink {
+		if e.Name == "escape-link" && (e.IsDir || e.LayerTag != "LINK") {
+			t.Errorf("expected symlink entry to be non-traversable LINK, got: %+v", e)
+		}
+	}
+	if escaped := listContainerFS(upper, merged, "/escape-link", false); len(escaped) != 0 {
+		t.Errorf("expected symlink traversal into host dir to return empty, got: %+v", escaped)
 	}
 }
 

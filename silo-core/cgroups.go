@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -73,10 +74,24 @@ type CrashReport struct {
 	LogPath          string  `json:"log_path,omitempty"`
 }
 
-// GetRuntimeDir returns a user-isolated path for ephemeral instances and crash dumps
+// GetRuntimeDir returns a private user-isolated directory for ephemeral instances, state, logs, and crashes.
+// Prefers SILO_RUNTIME_DIR, then $XDG_RUNTIME_DIR/silo (mode 0700), falling back to /tmp/silo-<uid>.
 func GetRuntimeDir() string {
 	if dir := os.Getenv("SILO_RUNTIME_DIR"); dir != "" {
 		return dir
+	}
+	if os.Geteuid() != 0 {
+		if xdg := os.Getenv("XDG_RUNTIME_DIR"); xdg != "" {
+			return filepath.Join(xdg, "silo")
+		}
+	} else if sudoUser := os.Getenv("SUDO_USER"); sudoUser != "" {
+		if u, err := user.Lookup(sudoUser); err == nil {
+			runDir := fmt.Sprintf("/run/user/%s", u.Uid)
+			if st, err := os.Stat(runDir); err == nil && st.IsDir() {
+				return filepath.Join(runDir, "silo")
+			}
+			return fmt.Sprintf("/tmp/silo-%s", u.Uid)
+		}
 	}
 	return fmt.Sprintf("/tmp/silo-%d", os.Getuid())
 }

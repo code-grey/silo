@@ -35,9 +35,21 @@ const (
 	bpfRET = 0x06
 
 	seccompRetKillProcess = 0x80000000
-	seccompRetErrnoEPERM  = 0x00050000 | uint32(syscall.EPERM)
+	seccompRetErrnoEPERM  = 0x00050001
 	seccompRetAllow       = 0x7fff0000
+
+	sysMountSetattr   = 442
+	mountAttrRDONLY   = 0x00000001
+	atRecursive       = 0x8000
+	mountAttrSizeVer0 = 32
 )
+
+type kernelMountAttr struct {
+	attrSet     uint64
+	attrClr     uint64
+	propagation uint64
+	usernsFD    uint64
+}
 
 type capUserHeader struct {
 	version uint32
@@ -251,16 +263,82 @@ func applySandboxLockdown(noSeccomp bool) error {
 	return nil
 }
 
+// mountSetattrReadOnlyRecursive atomically applies recursive MOUNT_ATTR_RDONLY across a bind-mount subtree.
+func mountSetattrReadOnlyRecursive(targetPath string) error {
+	pathPtr, err := syscall.BytePtrFromString(targetPath)
+	if err != nil {
+		return err
+	}
+	attr := kernelMountAttr{
+		attrSet: mountAttrRDONLY,
+	}
+	atFdcwd := ^uintptr(99) // AT_FDCWD (-100)
+	if _, _, errno := syscall.Syscall6(
+		sysMountSetattr,
+		atFdcwd,
+		uintptr(unsafe.Pointer(pathPtr)),
+		atRecursive,
+		uintptr(unsafe.Pointer(&attr)),
+		mountAttrSizeVer0,
+		0,
+	); errno != 0 {
+		return errno
+	}
+	return nil
+}
+
 // maskProcSensitivePaths performs best-effort masking of sensitive /proc paths inside the container.
 func maskProcSensitivePaths(mergedDir string) {
 	nullPath := filepath.Join(mergedDir, "dev", "null")
-	if _, err := os.Stat(nullPath); err != nil {
-		return
-	}
-	for _, rel := range []string{"kcore", "sysrq-trigger"} {
-		target := filepath.Join(mergedDir, "proc", rel)
-		if _, err := os.Stat(target); err == nil {
-			_ = syscall.Mount(nullPath, target, "", syscall.MS_BIND|syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC|syscall.MS_RDONLY, "")
+	if _, err := os.Stat(nullPath); err == nil {
+		for _, rel := range []string{"kcore", "sysrq-trigger", "keys", "timer_list", "sched_debug"} {
+			target := filepath.Join(mergedDir, "proc", rel)
+			if _, err := os.Stat(target); err == nil {
+				_ = syscall.Mount(nullPath, target, "", syscall.MS_BIND|syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC|syscall.MS_RDONLY, "")
+			}
 		}
 	}
+	for _, relDir := range []string{"acpi", "scsi", "asound", "irq", "bus"} {
+		targetDir := filepath.Join(mergedDir, "proc", relDir)
+		if info, err := os.Stat(targetDir); err == nil && info.IsDir() {
+			_ = syscall.Mount("tmpfs", targetDir, "tmpfs", syscall.MS_RDONLY|syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, "size=4k")
+		}
+	}
+	procSys := filepath.Join(mergedDir, "proc", "sys")
+	if _, err := os.Stat(procSys); err == nil {
+		if err := syscall.Mount(procSys, procSys, "", syscall.MS_BIND, ""); err == nil {
+			_ = syscall.Mount("", procSys, "", syscall.MS_BIND|syscall.MS_REMOUNT|syscall.MS_RDONLY|syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, "")
+		}
+	}
+}
+
+// mountSysFS mounts a read-only /sys filesystem inside containers with an isolated network namespace.
+func mountSysFS(mergedDir string) {
+	sysDir := filepath.Join(mergedDir, "sys")
+	_ = os.MkdirAll(sysDir, 0555)
+	_ = syscall.Mount("sysfs", sysDir, "sysfs", syscall.MS_RDONLY|syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, "")
+}
+
+// setupContainerDNS bind-mounts the host resolver configuration read-only when --net is enabled.
+func setupContainerDNS(mergedDir string) {
+	var srcPath string
+	for _, candidate := range []string{"/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"} {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			srcPath = candidate
+			break
+		}
+	}
+	if srcPath == "" {
+		return
+	}
+	etcDir := filepath.Join(mergedDir, "etc")
+	_ = os.MkdirAll(etcDir, 0755)
+	dstPath := filepath.Join(etcDir, "resolv.conf")
+	if linfo, err := os.Lstat(dstPath); err == nil && linfo.Mode()&os.ModeSymlink != 0 {
+		_ = os.Remove(dstPath)
+	}
+	if _, err := os.Stat(dstPath); os.IsNotExist(err) {
+		_ = os.WriteFile(dstPath, nil, 0644)
+	}
+	_ = syscall.Mount(srcPath, dstPath, "", syscall.MS_BIND|syscall.MS_RDONLY|syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, "")
 }

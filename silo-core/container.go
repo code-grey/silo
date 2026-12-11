@@ -133,10 +133,12 @@ func mountVolumes(mergedDir, volumeSpec string) error {
 			return fmt.Errorf("failed to bind mount %s to %s: %w", hostPath, targetPath, err)
 		}
 
-		// Step 2: If read-only, execute the Linux two-step remount dance
+		// Step 2: If read-only, enforce recursive MOUNT_ATTR_RDONLY via mount_setattr (fallback to REMOUNT)
 		if mode == "ro" {
-			if err := syscall.Mount("", targetPath, "", syscall.MS_BIND|syscall.MS_REMOUNT|syscall.MS_RDONLY|syscall.MS_REC|syscall.MS_NOSUID|syscall.MS_NODEV, ""); err != nil {
-				return fmt.Errorf("failed to remount %s read-only: %w", targetPath, err)
+			if err := mountSetattrReadOnlyRecursive(targetPath); err != nil {
+				if remountErr := syscall.Mount("", targetPath, "", syscall.MS_BIND|syscall.MS_REMOUNT|syscall.MS_RDONLY|syscall.MS_REC|syscall.MS_NOSUID|syscall.MS_NODEV, ""); remountErr != nil {
+					return fmt.Errorf("failed to remount %s read-only: %w", targetPath, remountErr)
+				}
 			}
 			Thought("Mount", "Bound host '%s' ➔ container '%s' [read-only]", hostPath, containerPath)
 		} else {
@@ -198,6 +200,10 @@ func child() {
 		os.Exit(1)
 	}
 	maskProcSensitivePaths(mergedDir)
+	mountSysFS(mergedDir)
+	if os.Getenv("SILO_NET") == "1" {
+		setupContainerDNS(mergedDir)
+	}
 
 	Thought("pivot_root", "Swapping container root to %s and detaching old root.", mergedDir)
 	if err := pivotRoot(mergedDir); err != nil {

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -77,5 +79,33 @@ func TestParseRunConfigSandboxFlags(t *testing.T) {
 	}
 	if !slices.Contains(cfg.EnvVars, "CUSTOM=42") || !slices.Contains(cfg.EnvVars, "HOST_INHERIT_VAR=passed_value") {
 		t.Errorf("unexpected EnvVars: %v", cfg.EnvVars)
+	}
+}
+
+func TestMergeAndBuildAppArmorProfile(t *testing.T) {
+	existing := "# comment\nprofile silo \"/usr/local/bin/silo\" flags=(unconfined) {\n  userns,\n}\n"
+	paths := mergeAppArmorExePaths(existing, "/home/dev/silo/silo")
+	if len(paths) != 2 || paths[0] != "/usr/local/bin/silo" || paths[1] != "/home/dev/silo/silo" {
+		t.Fatalf("unexpected merged AppArmor paths: %v", paths)
+	}
+	profile := buildAppArmorProfile(paths)
+	if !strings.Contains(profile, `profile silo "/usr/local/bin/silo"`) || !strings.Contains(profile, `profile silo-1 "/home/dev/silo/silo"`) {
+		t.Errorf("rendered AppArmor profile missing merged stanzas:\n%s", profile)
+	}
+}
+
+func TestGetRuntimeDirXDGAndEnv(t *testing.T) {
+	t.Setenv("SILO_RUNTIME_DIR", "")
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(t.TempDir(), "xdg-run"))
+	if os.Geteuid() != 0 {
+		got := GetRuntimeDir()
+		if !strings.HasSuffix(got, filepath.Join("xdg-run", "silo")) {
+			t.Errorf("GetRuntimeDir() = %q, expected suffix xdg-run/silo", got)
+		}
+	}
+	custom := filepath.Join(t.TempDir(), "custom-rt")
+	t.Setenv("SILO_RUNTIME_DIR", custom)
+	if got := GetRuntimeDir(); got != custom {
+		t.Errorf("SILO_RUNTIME_DIR override failed: got %q, want %q", got, custom)
 	}
 }

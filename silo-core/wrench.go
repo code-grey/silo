@@ -174,21 +174,51 @@ func detectAppArmorABI() string {
 	return ""
 }
 
-// buildAppArmorProfile renders a least-privilege AppArmor profile scoped to exePath.
-func buildAppArmorProfile(exePath string) string {
+// mergeAppArmorExePaths preserves previously registered silo binary paths from an existing profile
+// alongside newExe so fixing a second binary path does not break the first.
+func mergeAppArmorExePaths(existingContent, newExe string) []string {
+	seen := make(map[string]bool)
+	var paths []string
+	for _, rawLine := range strings.Split(existingContent, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if !strings.HasPrefix(line, "profile ") {
+			continue
+		}
+		firstQ := strings.IndexByte(line, '"')
+		lastQ := strings.LastIndexByte(line, '"')
+		if firstQ >= 0 && lastQ > firstQ {
+			if p, err := strconv.Unquote(line[firstQ : lastQ+1]); err == nil && p != "" && !seen[p] {
+				seen[p] = true
+				paths = append(paths, p)
+			}
+		}
+	}
+	if newExe != "" && !seen[newExe] {
+		paths = append(paths, newExe)
+	}
+	return paths
+}
+
+// buildAppArmorProfile renders a least-privilege AppArmor profile covering all registered silo paths.
+func buildAppArmorProfile(exePaths []string) string {
 	var lines []string
 	lines = append(lines, "# Silo rootless container runtime userns profile")
 	if abi := detectAppArmorABI(); abi != "" {
 		lines = append(lines, abi)
 	}
-	lines = append(lines,
-		"include <tunables/global>",
-		"",
-		fmt.Sprintf("profile silo %q flags=(unconfined) {", exePath),
-		"  userns,",
-		"}",
-		"",
-	)
+	lines = append(lines, "include <tunables/global>", "")
+	for i, exePath := range exePaths {
+		name := "silo"
+		if i > 0 {
+			name = fmt.Sprintf("silo-%d", i)
+		}
+		lines = append(lines,
+			fmt.Sprintf("profile %s %q flags=(unconfined) {", name, exePath),
+			"  userns,",
+			"}",
+			"",
+		)
+	}
 	return strings.Join(lines, "\n")
 }
 
@@ -559,12 +589,17 @@ func applyWrenchFixes(report *WrenchReport, autoYes bool) error {
 	}
 
 	if report.NeedsAppArmor {
-		profile := buildAppArmorProfile(report.ExePath)
+		var existing string
+		if raw, err := os.ReadFile("/etc/apparmor.d/silo"); err == nil {
+			existing = string(raw)
+		}
+		exePaths := mergeAppArmorExePaths(existing, report.ExePath)
+		profile := buildAppArmorProfile(exePaths)
 		scriptSteps = append(scriptSteps,
 			fmt.Sprintf("cat <<'EOF' > /etc/apparmor.d/silo\n%sEOF", profile),
 			"apparmor_parser -r /etc/apparmor.d/silo",
 		)
-		summary = append(summary, fmt.Sprintf("Install AppArmor userns profile at /etc/apparmor.d/silo for %s", report.ExePath))
+		summary = append(summary, fmt.Sprintf("Update AppArmor userns profile at /etc/apparmor.d/silo for %s (%d path(s))", report.ExePath, len(exePaths)))
 	}
 
 	if len(report.NeedsDirOwnership) > 0 {

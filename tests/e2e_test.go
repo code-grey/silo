@@ -617,4 +617,16 @@ func TestE2E_SandboxHardening(t *testing.T) {
 			t.Errorf("Process survived SIGTERM under --init mode!")
 		}
 	})
+
+	t.Run("SysFS_Mounted_RO_And_Net_DNS_OptIn", func(t *testing.T) {
+		stdout, stderr, code := runSilo(t, "", "run", "--image", "alpine", "/bin/sh", "-c", "ls /sys >/dev/null && grep -E ' /sys ' /proc/mounts")
+		if code != 0 || !strings.Contains(stdout, "sysfs ro,") {
+			t.Errorf("Expected read-only /sys sysfs mount inside isolated container (code=%d): stdout=%s stderr=%s", code, stdout, stderr)
+		}
+
+		netOut, netErr, netCode := runSilo(t, "", "run", "--net", "--image", "alpine", "/bin/sh", "-c", "test -s /etc/resolv.conf && echo DNS_OK")
+		if netCode != 0 || !strings.Contains(netOut, "DNS_OK") {
+			t.Errorf("Expected --net to mount non-empty /etc/resolv.conf (code=%d): stdout=%s stderr=%s", netCode, netOut, netErr)
+		}
+	})
 }

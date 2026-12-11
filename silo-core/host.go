@@ -371,6 +371,9 @@ func newContainerCmd(childArgs []string, overlay *OverlayFS, cfg *RunConfig, rea
 	if cfg.Init {
 		cmd.Env = append(cmd.Env, "SILO_INIT=1")
 	}
+	if cfg.AllowNet {
+		cmd.Env = append(cmd.Env, "SILO_NET=1")
+	}
 	for idx, kv := range cfg.EnvVars {
 		cmd.Env = append(cmd.Env, fmt.Sprintf("SILO_PASS_ENV_%d=%s", idx, kv))
 	}
@@ -536,6 +539,7 @@ func run(cfg *RunConfig) int {
 	}
 	saveContainerState(ContainerState{
 		PID:              cmd.Process.Pid,
+		StartTicks:       readProcStartTicks(cmd.Process.Pid),
 		Image:            targetImage,
 		Payload:          targetPayload,
 		Args:             cfg.PayloadArgs,

@@ -3,6 +3,8 @@ package main
 import (
 	"archive/tar"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"io/fs"
@@ -25,28 +27,41 @@ type ImageSpec struct {
 	Description string
 	URLTemplate string // For standalone rootfs tarballs (like Alpine or Ubuntu/Debian base)
 	Version     string
-	ApkPackage  string // For language runtimes synthesized on top of Alpine
+	ApkPackage  string            // For language runtimes synthesized on top of Alpine
+	SHA256      map[string]string // Expected SHA256 hex digest keyed by runtime.GOARCH
 }
 
 // ImageCatalog defines the curated list of supported official runtime environments
 var ImageCatalog = map[string]ImageSpec{
 	"alpine": {
 		Name:        "alpine",
-		Description: "Ultra-compact Alpine Linux minirootfs (musl libc, ~3.3MB)",
-		URLTemplate: "https://dl-cdn.alpinelinux.org/alpine/v3.19/releases/%s/alpine-minirootfs-3.19.0-%s.tar.gz",
-		Version:     "3.19.0",
+		Description: "Ultra-compact Alpine Linux minirootfs (musl libc, ~3.6MB)",
+		URLTemplate: "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/%s/alpine-minirootfs-3.21.3-%s.tar.gz",
+		Version:     "3.21.3",
+		SHA256: map[string]string{
+			"amd64": "1a694899e406ce55d32334c47ac0b2efb6c06d7e878102d1840892ad44cd5239",
+			"arm64": "ead8a4b37867bd19e7417dd078748e2312c0aea364403d96758d63ea8ff261ea",
+		},
 	},
 	"debian": {
 		Name:        "debian",
 		Description: "Official minimal glibc Linux rootfs (Ubuntu/Debian base ~28MB)",
 		URLTemplate: "https://cdimage.ubuntu.com/ubuntu-base/releases/22.04/release/ubuntu-base-22.04.4-base-%s.tar.gz",
 		Version:     "22.04",
+		SHA256: map[string]string{
+			"amd64": "997399beda0c27d3cc2a94b3fafbce03dee5fef2550e09fb1c66805a0aa432a2",
+			"arm64": "e48adafaa53f19f648da1894afe02b8347b4f8d821747ae3eae5181be96476c9",
+		},
 	},
 	"ubuntu": {
 		Name:        "ubuntu",
 		Description: "Official Ubuntu 22.04 LTS minimal rootfs (glibc)",
 		URLTemplate: "https://cdimage.ubuntu.com/ubuntu-base/releases/22.04/release/ubuntu-base-22.04.4-base-%s.tar.gz",
 		Version:     "22.04",
+		SHA256: map[string]string{
+			"amd64": "997399beda0c27d3cc2a94b3fafbce03dee5fef2550e09fb1c66805a0aa432a2",
+			"arm64": "e48adafaa53f19f648da1894afe02b8347b4f8d821747ae3eae5181be96476c9",
+		},
 	},
 	"python": {
 		Name:        "python",
@@ -71,7 +86,7 @@ var ImageCatalog = map[string]ImageSpec{
 	"php": {
 		Name:        "php",
 		Description: "Alpine Linux with PHP runtime pre-installed",
-		ApkPackage:  "php82",
+		ApkPackage:  "php83",
 	},
 	"java": {
 		Name:        "java",
@@ -186,7 +201,7 @@ func EnsureImage(imageName string) (string, error) {
 			if isRootfsValid(alpineRootfs) {
 				return nil
 			}
-			Thought("Image", "Downloading Alpine v3.19.0 minirootfs from official mirror...")
+			Thought("Image", "Downloading Alpine v%s minirootfs from official mirror...", ImageCatalog["alpine"].Version)
 			if err := downloadAndExtractRootfs(ImageCatalog["alpine"], alpineRootfs); err != nil {
 				Thought("Image", "⚠️ Base Alpine download failed: %v", err)
 				return err
@@ -285,14 +300,30 @@ func downloadAndExtractRootfs(spec ImageSpec, targetDir string) error {
 		return fmt.Errorf("mirror returned HTTP %d for %s", resp.StatusCode, url)
 	}
 
+	expectedSHA := spec.SHA256[arch]
+	hasher := sha256.New()
+	hashedBody := io.TeeReader(resp.Body, hasher)
+
 	// Decompress gzip on the fly without intermediate disk writing, extracting atomically
-	gzReader, err := gzip.NewReader(resp.Body)
+	gzReader, err := gzip.NewReader(hashedBody)
 	if err != nil {
 		return fmt.Errorf("gzip decompression failed: %w", err)
 	}
 	defer gzReader.Close()
 
-	return extractTarGzSecure(gzReader, targetDir)
+	return extractTarGzSecureWithVerify(gzReader, targetDir, func() error {
+		if expectedSHA == "" {
+			return nil
+		}
+		// Drain trailing gzip/HTTP bytes so SHA256 covers the full stream.
+		_, _ = io.Copy(io.Discard, hashedBody)
+		actualSHA := hex.EncodeToString(hasher.Sum(nil))
+		if actualSHA != expectedSHA {
+			return fmt.Errorf("SHA256 mismatch for %s (%s): got %s, want %s", spec.Name, arch, actualSHA, expectedSHA)
+		}
+		Thought("Image", "Verified SHA256 digest for '%s': %s...", spec.Name, actualSHA[:16])
+		return nil
+	})
 }
 
 // isWithinDir returns true when target resolves inside base without escaping via "..".
@@ -345,9 +376,14 @@ func ensureSafeArchiveAncestors(root, dir string) error {
 	return nil
 }
 
-// extractTarGzSecure extracts a tar stream atomically into targetDir via a unique staging directory,
-// blocking Zip-Slip/symlink traversal and surfacing all write errors cleanly.
+// extractTarGzSecure extracts a tar stream atomically into targetDir via a unique staging directory.
 func extractTarGzSecure(r io.Reader, targetDir string) error {
+	return extractTarGzSecureWithVerify(r, targetDir, nil)
+}
+
+// extractTarGzSecureWithVerify extracts a tar stream atomically into targetDir via a unique staging
+// directory, running an optional post-extract verification hook (e.g. SHA256 digest) before rename.
+func extractTarGzSecureWithVerify(r io.Reader, targetDir string, verifyFn func() error) error {
 	parentDir := filepath.Dir(targetDir)
 	if err := os.MkdirAll(parentDir, 0755); err != nil {
 		return err
@@ -448,6 +484,11 @@ func extractTarGzSecure(r io.Reader, targetDir string) error {
 
 	if !isRootfsValid(tmpDir) {
 		return fmt.Errorf("extracted archive does not contain a runnable shell (/bin/sh or /bin/bash)")
+	}
+	if verifyFn != nil {
+		if err := verifyFn(); err != nil {
+			return err
+		}
 	}
 
 	// If executed under sudo, restore ownership using Lchown so symlinks never modify host targets.

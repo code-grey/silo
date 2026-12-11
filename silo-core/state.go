@@ -18,6 +18,7 @@ import (
 // like `silo mon` can discover, inspect, and control it without a background service.
 type ContainerState struct {
 	PID              int      `json:"pid"`
+	StartTicks       string   `json:"start_ticks,omitempty"`
 	Image            string   `json:"image"`
 	Payload          string   `json:"payload"`
 	Args             []string `json:"args"`
@@ -146,6 +147,49 @@ func isProcessAlive(pid int) bool {
 	return err == nil || err == syscall.EPERM
 }
 
+// readProcStartTicks extracts field 22 (starttime in clock ticks) from /proc/<pid>/stat
+// so stale state manifests are never confused with a reused PID.
+func readProcStartTicks(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return ""
+	}
+	raw := string(data)
+	closeParen := strings.LastIndexByte(raw, ')')
+	if closeParen < 0 || closeParen+1 >= len(raw) {
+		return ""
+	}
+	fields := strings.Fields(raw[closeParen+1:])
+	// fields[0] is field 3 (state); starttime (field 22) is at index 19.
+	if len(fields) <= 19 {
+		return ""
+	}
+	return fields[19]
+}
+
+// isContainerProcessMatch checks liveness while guarding against OS PID reuse.
+func isContainerProcessMatch(st ContainerState) bool {
+	if !isProcessAlive(st.PID) {
+		return false
+	}
+	if st.StartTicks != "" {
+		if cur := readProcStartTicks(st.PID); cur == "" || cur != st.StartTicks {
+			return false
+		}
+	}
+	if st.CgroupDir != "" && strings.HasPrefix(filepath.Base(st.CgroupDir), "silo-") {
+		if data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", st.PID)); err == nil {
+			if !strings.Contains(string(data), filepath.Base(st.CgroupDir)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // readNamespaces reads /proc/<pid>/ns/* symlink targets (e.g. "pid:[4026532401]").
 func readNamespaces(pid int) map[string]string {
 	ns := make(map[string]string)
@@ -183,8 +227,8 @@ func collectLiveContainers() []LiveContainerSnapshot {
 			continue
 		}
 
-		// Auto-prune orphaned state manifests if the process vanished (e.g. SIGKILL / crash).
-		if !isProcessAlive(st.PID) {
+		// Auto-prune orphaned state manifests if the process vanished or PID was reused.
+		if !isContainerProcessMatch(st) {
 			_ = os.Remove(fullPath)
 			continue
 		}
@@ -355,10 +399,19 @@ func listContainerFS(upperDir, mergedRoot, relPath string, upperOnly bool) []FSE
 	}
 
 	targetDir := filepath.Join(baseDir, sub)
+	if !isWithinDir(baseDir, targetDir) {
+		return nil
+	}
+	if err := ensureSafeArchiveAncestors(baseDir, targetDir); err != nil {
+		return nil
+	}
 	entries, err := os.ReadDir(targetDir)
 	if err != nil && !upperOnly && upperDir != "" {
 		// Fall back to upperDir if /proc/<pid>/root isn't accessible (e.g. non-dumpable or exited).
 		targetDir = filepath.Join(upperDir, sub)
+		if !isWithinDir(upperDir, targetDir) || ensureSafeArchiveAncestors(upperDir, targetDir) != nil {
+			return nil
+		}
 		entries, err = os.ReadDir(targetDir)
 		if err != nil {
 			return nil
@@ -377,8 +430,13 @@ func listContainerFS(upperDir, mergedRoot, relPath string, upperOnly bool) []FSE
 			sz = info.Size()
 		}
 
+		isSym := e.Type()&os.ModeSymlink != 0
+		isDir := e.IsDir() && !isSym
+
 		tag := "LOWER"
-		if strings.HasPrefix(name, ".wh.") {
+		if isSym {
+			tag = "LINK"
+		} else if strings.HasPrefix(name, ".wh.") {
 			tag = "WHITE"
 		} else if upperDir != "" {
 			if _, uErr := os.Stat(filepath.Join(upperDir, sub, name)); uErr == nil {
@@ -391,7 +449,7 @@ func listContainerFS(upperDir, mergedRoot, relPath string, upperOnly bool) []FSE
 		out = append(out, FSEntry{
 			Name:     name,
 			RelPath:  childRel,
-			IsDir:    e.IsDir(),
+			IsDir:    isDir,
 			Size:     sz,
 			LayerTag: tag,
 		})

@@ -85,6 +85,13 @@ type monModel struct {
 	confirmClearCrashes bool
 	showHelp            bool
 	statusMsg           string
+	logCache            map[string]logTailCache
+}
+
+type logTailCache struct {
+	size    int64
+	modNano int64
+	lines   []string
 }
 
 func gatherHostMonSummary() hostMonSummary {
@@ -134,11 +141,35 @@ func newMonModel() monModel {
 		cpuPercent:  make(map[int]float64),
 		cpuHistory:  make(map[int][]float64),
 		memHistory:  make(map[int][]float64),
+		logCache:    make(map[string]logTailCache),
 		fsRelPath:   "/",
 		fsUpperOnly: false,
 	}
 	m.refreshTelemetry()
 	return m
+}
+
+func (m *monModel) cachedLogTail(logPath string, maxLines int) []string {
+	if logPath == "" {
+		return nil
+	}
+	info, err := os.Stat(logPath)
+	if err != nil {
+		return nil
+	}
+	if m.logCache == nil {
+		m.logCache = make(map[string]logTailCache)
+	}
+	if cached, ok := m.logCache[logPath]; ok && cached.size == info.Size() && cached.modNano == info.ModTime().UnixNano() {
+		return cached.lines
+	}
+	lines := readLogTail(logPath, maxLines)
+	m.logCache[logPath] = logTailCache{
+		size:    info.Size(),
+		modNano: info.ModTime().UnixNano(),
+		lines:   lines,
+	}
+	return lines
 }
 
 func tickMonCmd() tea.Cmd {
@@ -959,11 +990,11 @@ func (m *monModel) View() tea.View {
 		c := m.containers[m.selectedIdx]
 		rightMidLines = append(rightMidLines,
 			accentStyle.Render("NAMESPACES & LIVE STREAM"),
-			truncateRunes(fmt.Sprintf("  pid=%s  uts=%s", c.Namespaces["pid"], c.Namespaces["uts"]), midRightW-4),
-			truncateRunes(fmt.Sprintf("  mnt=%s  user=%s", c.Namespaces["mnt"], c.Namespaces["user"]), midRightW-4),
+			truncateRunes(fmt.Sprintf("  pid=%s  uts=%s  net=%s", c.Namespaces["pid"], c.Namespaces["uts"], c.Namespaces["net"]), midRightW-4),
+			truncateRunes(fmt.Sprintf("  mnt=%s  ipc=%s  usr=%s", c.Namespaces["mnt"], c.Namespaces["ipc"], c.Namespaces["user"]), midRightW-4),
 			mutedStyle.Render("  ── stdout/stderr tail ──"),
 		)
-		tail := readLogTail(c.State.LogPath, 4)
+		tail := m.cachedLogTail(c.State.LogPath, 4)
 		if c.State.LogPath == "" {
 			rightMidLines = append(rightMidLines, mutedStyle.Render("  (interactive TTY — output on host terminal)"))
 		} else if len(tail) == 0 {
@@ -982,7 +1013,7 @@ func (m *monModel) View() tea.View {
 				mutedStyle.Render(fmt.Sprintf("  Peak %s / Limit %s | CPU %.1fms",
 					formatBytes(parseInt64Safe(cr.PeakMemoryBytes)), formatBytes(parseInt64Safe(cr.MemoryLimitBytes)), float64(cr.CPUUsageUsec)/1000.0)),
 			)
-			tail := readLogTail(cr.LogPath, 4)
+			tail := m.cachedLogTail(cr.LogPath, 4)
 			for _, ln := range tail {
 				rightMidLines = append(rightMidLines, "  "+truncateRunes(ln, midRightW-6))
 			}
