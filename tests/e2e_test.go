@@ -38,10 +38,18 @@ func siloBinaryPath(t *testing.T) string {
 
 // runSilo executes the compiled silo binary with given arguments and captures stdout/stderr
 func runSilo(t *testing.T, cwd string, args ...string) (string, string, int) {
+	return runSiloWithEnv(t, cwd, nil, args...)
+}
+
+// runSiloWithEnv executes silo with additional environment variables injected.
+func runSiloWithEnv(t *testing.T, cwd string, extraEnv []string, args ...string) (string, string, int) {
 	binary := siloBinaryPath(t)
 	cmd := exec.Command(binary, args...)
 	if cwd != "" {
 		cmd.Dir = cwd
+	}
+	if len(extraEnv) > 0 {
+		cmd.Env = append(os.Environ(), extraEnv...)
 	}
 
 	var stdout, stderr bytes.Buffer
@@ -114,14 +122,15 @@ func TestE2E_Namespaces(t *testing.T) {
 
 func TestE2E_Cgroups(t *testing.T) {
 	t.Run("Memory_Limit_OOM_Kill_And_Crash_Dump", func(t *testing.T) {
-		crashDir := fmt.Sprintf("/tmp/silo-%d/crashes", os.Getuid())
-		_ = os.RemoveAll(crashDir)
+		rtDir := t.TempDir()
+		crashDir := filepath.Join(rtDir, "crashes")
+		env := []string{"SILO_RUNTIME_DIR=" + rtDir}
 
 		tempDir := t.TempDir()
 		oomScript := filepath.Join(tempDir, "oom.py")
 		_ = os.WriteFile(oomScript, []byte("x = bytearray(70 * 1024 * 1024)\n"), 0755)
 
-		_, _, code := runSilo(t, "", "run", oomScript)
+		_, _, code := runSiloWithEnv(t, "", env, "run", oomScript)
 		if code == 0 {
 			t.Errorf("Expected OOM failure, but container exited with code 0")
 		}
@@ -159,11 +168,12 @@ func TestE2E_Cgroups(t *testing.T) {
 	})
 
 	t.Run("PID_Ceiling_Enforcement", func(t *testing.T) {
-		crashDir := fmt.Sprintf("/tmp/silo-%d/crashes", os.Getuid())
-		_ = os.RemoveAll(crashDir)
+		rtDir := t.TempDir()
+		crashDir := filepath.Join(rtDir, "crashes")
+		env := []string{"SILO_RUNTIME_DIR=" + rtDir}
 
 		// Spawn 60 concurrent background sleeps to breach default pids.max = 50
-		_, _, code := runSilo(t, "", "run", "--image", "alpine", "/bin/sh", "-c", "i=0; while [ $i -lt 60 ]; do sleep 5 & i=$((i+1)); done; exit 1")
+		_, _, code := runSiloWithEnv(t, "", env, "run", "--image", "alpine", "/bin/sh", "-c", "i=0; while [ $i -lt 60 ]; do sleep 5 & i=$((i+1)); done; exit 1")
 		if code == 0 {
 			t.Errorf("Expected fork loop to trigger failure, but exited with 0")
 		}
@@ -414,15 +424,16 @@ func TestE2E_CLI_Commands(t *testing.T) {
 
 func TestE2E_ResourceFlags(t *testing.T) {
 	t.Run("Custom_Memory_Limit_Enforcement", func(t *testing.T) {
-		crashDir := fmt.Sprintf("/tmp/silo-%d/crashes", os.Getuid())
-		_ = os.RemoveAll(crashDir)
+		rtDir := t.TempDir()
+		crashDir := filepath.Join(rtDir, "crashes")
+		env := []string{"SILO_RUNTIME_DIR=" + rtDir}
 
 		tempDir := t.TempDir()
 		allocScript := filepath.Join(tempDir, "alloc35m.py")
 		_ = os.WriteFile(allocScript, []byte("x = bytearray(35 * 1024 * 1024)\nprint('ALLOC_OK')\n"), 0755)
 
 		// Under 20m limit, 35MB allocation must be OOM-killed with memory_limit_bytes = 20971520
-		_, stderr, code := runSilo(t, "", "run", "-m", "20m", allocScript)
+		_, stderr, code := runSiloWithEnv(t, "", env, "run", "-m", "20m", allocScript)
 		if code == 0 {
 			t.Fatalf("Expected -m 20m OOM kill for 35MB allocation, but exited 0. Stderr: %s", stderr)
 		}
@@ -454,10 +465,11 @@ func TestE2E_ResourceFlags(t *testing.T) {
 	})
 
 	t.Run("Timeout_TLE_Enforcement_And_Crash_Dump", func(t *testing.T) {
-		crashDir := fmt.Sprintf("/tmp/silo-%d/crashes", os.Getuid())
-		_ = os.RemoveAll(crashDir)
+		rtDir := t.TempDir()
+		crashDir := filepath.Join(rtDir, "crashes")
+		env := []string{"SILO_RUNTIME_DIR=" + rtDir}
 
-		stdout, stderr, code := runSilo(t, "", "run", "--image", "alpine", "-t", "500ms", "/bin/sh", "-c", "while true; do :; done")
+		stdout, stderr, code := runSiloWithEnv(t, "", env, "run", "--image", "alpine", "-t", "500ms", "/bin/sh", "-c", "while true; do :; done")
 		if code != 124 {
 			t.Fatalf("Expected exit code 124 on timeout, got %d. Stdout: %s\nStderr: %s", code, stdout, stderr)
 		}
@@ -480,10 +492,11 @@ func TestE2E_ResourceFlags(t *testing.T) {
 	})
 
 	t.Run("Custom_PID_Limit_Enforcement", func(t *testing.T) {
-		crashDir := fmt.Sprintf("/tmp/silo-%d/crashes", os.Getuid())
-		_ = os.RemoveAll(crashDir)
+		rtDir := t.TempDir()
+		crashDir := filepath.Join(rtDir, "crashes")
+		env := []string{"SILO_RUNTIME_DIR=" + rtDir}
 
-		_, stderr, code := runSilo(t, "", "run", "--image", "alpine", "--pids", "4", "/bin/sh", "-c", "i=0; while [ $i -lt 10 ]; do sleep 0.5 & i=$((i+1)); done; wait")
+		_, stderr, code := runSiloWithEnv(t, "", env, "run", "--image", "alpine", "--pids", "4", "/bin/sh", "-c", "i=0; while [ $i -lt 10 ]; do sleep 0.5 & i=$((i+1)); done; wait")
 		if code == 0 {
 			t.Fatalf("Expected fork bomb under --pids 4 to fail, exited 0. Stderr: %s", stderr)
 		}

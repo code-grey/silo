@@ -23,6 +23,7 @@ type RunConfig struct {
 	PIDsLimit   string
 	Timeout     time.Duration
 	CPUs        float64
+	AllowRoot   bool
 	PayloadArgs []string
 }
 
@@ -222,6 +223,8 @@ func parseRunConfig(args []string) (*RunConfig, error) {
 			}
 			cfg.CPUs = cpus
 			i = nextIdx
+		case "--allow-root":
+			cfg.AllowRoot = true
 		case "-v", "--volume":
 			if hasEq {
 				if v := parseVolumeArg(inlineVal); v != "" {
@@ -265,6 +268,7 @@ func newContainerCmd(childArgs []string, overlay *OverlayFS, cfg *RunConfig, rea
 
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags: syscall.CLONE_NEWUTS | syscall.CLONE_NEWPID | syscall.CLONE_NEWNS,
+		Pdeathsig:  syscall.SIGKILL,
 	}
 
 	if os.Geteuid() != 0 {
@@ -310,6 +314,12 @@ func newContainerCmd(childArgs []string, overlay *OverlayFS, cfg *RunConfig, rea
 }
 
 func run(cfg *RunConfig) int {
+	if os.Geteuid() == 0 && !cfg.AllowRoot {
+		fmt.Fprintln(os.Stderr, "Silo Error: Refusing to run container payload as root (UID 0 disables CLONE_NEWUSER user-namespace isolation).")
+		fmt.Fprintln(os.Stderr, "Run 'silo' without sudo, or pass '--allow-root' if you explicitly intend unisolated root execution.")
+		return 1
+	}
+
 	targetPayload := cfg.PayloadArgs[0]
 
 	// Phase 1: Pre-Flight Runtime Detection
@@ -428,13 +438,14 @@ func run(cfg *RunConfig) int {
 	Thought("Cgroups v2", "Allocating cgroup (mem=%sB, pids=%s, cpus=%.2f) for host PID %d...", limits.MemoryLimitBytes, limits.PIDsLimit, limits.CPUs, cmd.Process.Pid)
 	cleanupCgroup, err := setupCgroup(cmd.Process.Pid, limits)
 	if err != nil {
-		_ = readyR.Close()
-		_ = goW.Close()
 		fmt.Fprintf(os.Stderr, "Silo Error: Failed to setup cgroups: %v\n", err)
 		if os.Geteuid() != 0 {
 			fmt.Fprintln(os.Stderr, "Tip: Run 'silo wrench' to inspect Cgroups v2 delegation and systemd user slice readiness.")
 		}
 		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = readyR.Close()
+		_ = goW.Close()
 		return 1
 	}
 	defer func() {
@@ -468,16 +479,23 @@ func run(cfg *RunConfig) int {
 
 	// Wait for child to finish Go runtime setup + pivot_root, clamp exact pids.max, then release execve.
 	readyBuf := make([]byte, 1)
-	if n, _ := readyR.Read(readyBuf); n == 1 {
-		if err := applyFinalPIDsLimit(cmd.Process.Pid, limits); err != nil {
-			_ = readyR.Close()
-			_ = goW.Close()
-			fmt.Fprintf(os.Stderr, "Silo Error: %v\n", err)
-			_ = cmd.Process.Kill()
-			return 1
-		}
-		_, _ = goW.Write([]byte{1})
+	if n, err := readyR.Read(readyBuf); err != nil || n != 1 {
+		fmt.Fprintln(os.Stderr, "Silo Error: Container child aborted before completing pre-exec handshake")
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = readyR.Close()
+		_ = goW.Close()
+		return 1
 	}
+	if err := applyFinalPIDsLimit(cmd.Process.Pid, limits); err != nil {
+		fmt.Fprintf(os.Stderr, "Silo Error: %v\n", err)
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = readyR.Close()
+		_ = goW.Close()
+		return 1
+	}
+	_, _ = goW.Write([]byte{1})
 	_ = readyR.Close()
 	_ = goW.Close()
 

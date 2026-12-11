@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -38,13 +39,13 @@ var ImageCatalog = map[string]ImageSpec{
 	"debian": {
 		Name:        "debian",
 		Description: "Official minimal glibc Linux rootfs (Ubuntu/Debian base ~28MB)",
-		URLTemplate: "http://cdimage.ubuntu.com/ubuntu-base/releases/22.04/release/ubuntu-base-22.04.4-base-%s.tar.gz",
+		URLTemplate: "https://cdimage.ubuntu.com/ubuntu-base/releases/22.04/release/ubuntu-base-22.04.4-base-%s.tar.gz",
 		Version:     "22.04",
 	},
 	"ubuntu": {
 		Name:        "ubuntu",
 		Description: "Official Ubuntu 22.04 LTS minimal rootfs (glibc)",
-		URLTemplate: "http://cdimage.ubuntu.com/ubuntu-base/releases/22.04/release/ubuntu-base-22.04.4-base-%s.tar.gz",
+		URLTemplate: "https://cdimage.ubuntu.com/ubuntu-base/releases/22.04/release/ubuntu-base-22.04.4-base-%s.tar.gz",
 		Version:     "22.04",
 	},
 	"python": {
@@ -104,8 +105,41 @@ func isRootfsValid(dir string) bool {
 	return false
 }
 
+// validateImageName enforces safe single-segment image names without path traversal.
+func validateImageName(imageName string) error {
+	if imageName == "" || imageName == "." || imageName == ".." {
+		return fmt.Errorf("invalid image name %q", imageName)
+	}
+	if strings.ContainsAny(imageName, "/\\") || strings.Contains(imageName, "..") {
+		return fmt.Errorf("invalid image name %q: path separators and traversal segments are not allowed", imageName)
+	}
+	return nil
+}
+
+// withImageLock acquires an exclusive file lock per image to prevent concurrent downloads or synthesis races.
+func withImageLock(imagesBase, lockKey string, fn func() error) error {
+	if err := os.MkdirAll(imagesBase, 0755); err != nil {
+		return err
+	}
+	lockPath := filepath.Join(imagesBase, "."+lockKey+".lock")
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return fmt.Errorf("failed to open image lock %s: %w", lockPath, err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return fmt.Errorf("failed to lock image %s: %w", lockKey, err)
+	}
+	defer func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }()
+	return fn()
+}
+
 // EnsureImage checks the local cache for the requested image, automatically pulling or synthesizing it if missing.
 func EnsureImage(imageName string) (string, error) {
+	if err := validateImageName(imageName); err != nil {
+		return "", err
+	}
+
 	imagesBase := GetImagesDir()
 	targetRootfs := filepath.Join(imagesBase, imageName, "rootfs")
 
@@ -131,51 +165,72 @@ func EnsureImage(imageName string) (string, error) {
 
 	// Standalone rootfs download (Alpine or Debian/Ubuntu glibc)
 	if spec.URLTemplate != "" {
-		Thought("Image", "Downloading %s from official mirror...", spec.Description)
-		if err := downloadAndExtractRootfs(spec, targetRootfs); err != nil {
-			Thought("Image", "⚠️ Download failed: %v", err)
-			return fallbackToLegacyRootfs(fmt.Errorf("failed to provision image '%s': %w", imageName, err))
+		var resolved string
+		err := withImageLock(imagesBase, imageName, func() error {
+			if isRootfsValid(targetRootfs) {
+				resolved = targetRootfs
+				return nil
+			}
+			Thought("Image", "Downloading %s from official mirror...", spec.Description)
+			if err := downloadAndExtractRootfs(spec, targetRootfs); err != nil {
+				Thought("Image", "⚠️ Download failed: %v", err)
+				return err
+			}
+			Thought("Image", "Cached image '%s' successfully at %s", imageName, targetRootfs)
+			resolved = targetRootfs
+			return nil
+		})
+		if err != nil {
+			return "", fmt.Errorf("no cached image and failed to provision '%s': %w", imageName, err)
 		}
-		Thought("Image", "Cached image '%s' successfully at %s", imageName, targetRootfs)
-		return targetRootfs, nil
+		return resolved, nil
 	}
 
 	// Tier 2: Base Alpine Image Download (Prerequisite for dynamic synthesis)
 	alpineRootfs := filepath.Join(imagesBase, "alpine", "rootfs")
 	if !isRootfsValid(alpineRootfs) {
-		Thought("Image", "Downloading Alpine v3.19.0 minirootfs from official mirror...")
-		if err := downloadAndExtractRootfs(ImageCatalog["alpine"], alpineRootfs); err != nil {
-			Thought("Image", "⚠️ Base Alpine download failed: %v", err)
-			return fallbackToLegacyRootfs(fmt.Errorf("failed to download base Alpine image: %w", err))
+		err := withImageLock(imagesBase, "alpine", func() error {
+			if isRootfsValid(alpineRootfs) {
+				return nil
+			}
+			Thought("Image", "Downloading Alpine v3.19.0 minirootfs from official mirror...")
+			if err := downloadAndExtractRootfs(ImageCatalog["alpine"], alpineRootfs); err != nil {
+				Thought("Image", "⚠️ Base Alpine download failed: %v", err)
+				return err
+			}
+			Thought("Image", "Cached base Alpine image successfully at %s", alpineRootfs)
+			return nil
+		})
+		if err != nil {
+			return "", fmt.Errorf("no cached image and failed to download base Alpine image: %w", err)
 		}
-		Thought("Image", "Cached base Alpine image successfully at %s", alpineRootfs)
 	}
 
 	// Tier 3: Dynamic Language Image Synthesis (apk snapshot)
 	if spec.ApkPackage != "" {
-		Thought("Image", "Synthesizing '%s' image on-demand by installing '%s'...", imageName, spec.ApkPackage)
-		if err := synthesizeLanguageImage(alpineRootfs, targetRootfs, spec.ApkPackage); err != nil {
-			Thought("Image", "⚠️ Dynamic synthesis failed (%v). Falling back to base Alpine.", err)
-			return alpineRootfs, nil
+		var resolved string
+		err := withImageLock(imagesBase, imageName, func() error {
+			if isRootfsValid(targetRootfs) {
+				resolved = targetRootfs
+				return nil
+			}
+			Thought("Image", "Synthesizing '%s' image on-demand by installing '%s'...", imageName, spec.ApkPackage)
+			if err := synthesizeLanguageImage(alpineRootfs, targetRootfs, spec.ApkPackage); err != nil {
+				Thought("Image", "⚠️ Dynamic synthesis failed (%v). Falling back to base Alpine.", err)
+				resolved = alpineRootfs
+				return nil
+			}
+			Thought("Image", "Successfully synthesized and cached '%s' at %s", imageName, targetRootfs)
+			resolved = targetRootfs
+			return nil
+		})
+		if err != nil {
+			return "", err
 		}
-		Thought("Image", "Successfully synthesized and cached '%s' at %s", imageName, targetRootfs)
-		return targetRootfs, nil
+		return resolved, nil
 	}
 
 	return alpineRootfs, nil
-}
-
-// fallbackToLegacyRootfs checks for a previously prepared rootfs if network or download fails
-func fallbackToLegacyRootfs(cause error) (string, error) {
-	legacy := "/tmp/silo-container/rootfs"
-	if isRootfsValid(legacy) {
-		Thought("Image", "⚠️ Operating offline: using existing local rootfs at %s", legacy)
-		return legacy, nil
-	}
-	if cause != nil {
-		return "", fmt.Errorf("no cached image and %w", cause)
-	}
-	return "", fmt.Errorf("no cached image and network unreachable")
 }
 
 // downloadAndExtractRootfs streams the tarball directly to disk with zero temp files and retries
@@ -239,19 +294,86 @@ func downloadAndExtractRootfs(spec ImageSpec, targetDir string) error {
 		return fmt.Errorf("mirror returned HTTP %d for %s", resp.StatusCode, url)
 	}
 
-	// Decompress gzip on the fly without intermediate disk writing
+	// Decompress gzip on the fly without intermediate disk writing, extracting atomically
 	gzReader, err := gzip.NewReader(resp.Body)
 	if err != nil {
 		return fmt.Errorf("gzip decompression failed: %w", err)
 	}
 	defer gzReader.Close()
 
-	tarReader := tar.NewReader(gzReader)
-	if err := os.MkdirAll(targetDir, 0755); err != nil {
+	return extractTarGzSecure(gzReader, targetDir)
+}
+
+// isWithinDir returns true when target resolves inside base without escaping via "..".
+func isWithinDir(base, target string) bool {
+	cleanBase := filepath.Clean(base)
+	cleanTarget := filepath.Clean(target)
+	rel, err := filepath.Rel(cleanBase, cleanTarget)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// ensureSafeArchiveAncestors rejects traversal through absolute or escaping symlinks during extraction.
+func ensureSafeArchiveAncestors(root, dir string) error {
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(dir))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("archive entry escapes rootfs: %s", dir)
+	}
+	if rel == "." {
+		return nil
+	}
+	cur := filepath.Clean(root)
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			linkTarget, err := os.Readlink(cur)
+			if err != nil {
+				return err
+			}
+			if filepath.IsAbs(linkTarget) {
+				return fmt.Errorf("refusing extraction through absolute symlink %s -> %s", cur, linkTarget)
+			}
+			resolved := filepath.Clean(filepath.Join(filepath.Dir(cur), linkTarget))
+			if !isWithinDir(root, resolved) {
+				return fmt.Errorf("refusing extraction through escaping symlink %s -> %s", cur, linkTarget)
+			}
+		}
+	}
+	return nil
+}
+
+// extractTarGzSecure extracts a tar stream atomically into targetDir via a unique staging directory,
+// blocking Zip-Slip/symlink traversal and surfacing all write errors cleanly.
+func extractTarGzSecure(r io.Reader, targetDir string) error {
+	parentDir := filepath.Dir(targetDir)
+	if err := os.MkdirAll(parentDir, 0755); err != nil {
 		return err
 	}
 
-	// Reusable 64KB buffer for high-throughput disk writes
+	tmpDir, err := os.MkdirTemp(parentDir, "rootfs.tmp-*")
+	if err != nil {
+		return fmt.Errorf("failed to create staging rootfs directory: %w", err)
+	}
+	success := false
+	defer func() {
+		if !success {
+			_ = removeAllSafe(tmpDir)
+		}
+	}()
+
+	tarReader := tar.NewReader(r)
 	copyBuf := make([]byte, 64*1024)
 
 	for {
@@ -263,70 +385,122 @@ func downloadAndExtractRootfs(spec ImageSpec, targetDir string) error {
 			return fmt.Errorf("tar read error: %w", err)
 		}
 
-		targetPath := filepath.Join(targetDir, header.Name)
-
-		// Prevent Zip-Slip path traversal vulnerabilities
-		if !strings.HasPrefix(filepath.Clean(targetPath), filepath.Clean(targetDir)) {
+		cleanName := filepath.Clean(header.Name)
+		if cleanName == "." {
 			continue
+		}
+		if filepath.IsAbs(cleanName) {
+			cleanName = strings.TrimLeft(cleanName, string(filepath.Separator))
+		}
+		targetPath := filepath.Join(tmpDir, cleanName)
+		if !isWithinDir(tmpDir, targetPath) || targetPath == tmpDir {
+			return fmt.Errorf("blocked unsafe tar path: %q", header.Name)
+		}
+		if err := ensureSafeArchiveAncestors(tmpDir, filepath.Dir(targetPath)); err != nil {
+			return err
 		}
 
 		switch header.Typeflag {
 		case tar.TypeDir:
-			_ = os.MkdirAll(targetPath, 0755)
-		case tar.TypeReg:
-			_ = os.MkdirAll(filepath.Dir(targetPath), 0755)
-			outFile, err := os.OpenFile(targetPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, header.FileInfo().Mode())
-			if err != nil {
-				continue
+			if info, err := os.Lstat(targetPath); err == nil && info.Mode()&os.ModeSymlink != 0 {
+				if err := ensureSafeArchiveAncestors(tmpDir, targetPath); err != nil {
+					return err
+				}
+			} else if err := os.MkdirAll(targetPath, 0755); err != nil {
+				return fmt.Errorf("failed to create directory %s: %w", cleanName, err)
 			}
-			_, _ = io.CopyBuffer(outFile, tarReader, copyBuf)
-			outFile.Close()
+		case tar.TypeReg, tar.TypeRegA:
+			if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
+				return fmt.Errorf("failed to create parent directory for %s: %w", cleanName, err)
+			}
+			_ = os.Remove(targetPath)
+			outFile, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, header.FileInfo().Mode().Perm())
+			if err != nil {
+				return fmt.Errorf("failed to create file %s: %w", cleanName, err)
+			}
+			if _, copyErr := io.CopyBuffer(outFile, tarReader, copyBuf); copyErr != nil {
+				_ = outFile.Close()
+				return fmt.Errorf("failed to write file %s: %w", cleanName, copyErr)
+			}
+			if closeErr := outFile.Close(); closeErr != nil {
+				return fmt.Errorf("failed to close file %s: %w", cleanName, closeErr)
+			}
 		case tar.TypeSymlink:
-			_ = os.MkdirAll(filepath.Dir(targetPath), 0755)
+			if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
+				return fmt.Errorf("failed to create parent directory for symlink %s: %w", cleanName, err)
+			}
 			_ = os.Remove(targetPath)
-			_ = os.Symlink(header.Linkname, targetPath)
+			if err := os.Symlink(header.Linkname, targetPath); err != nil {
+				return fmt.Errorf("failed to create symlink %s: %w", cleanName, err)
+			}
 		case tar.TypeLink:
-			_ = os.MkdirAll(filepath.Dir(targetPath), 0755)
+			linkClean := strings.TrimLeft(filepath.Clean(header.Linkname), string(filepath.Separator))
+			oldPath := filepath.Join(tmpDir, linkClean)
+			if !isWithinDir(tmpDir, oldPath) || strings.HasPrefix(filepath.Clean(header.Linkname), "..") {
+				return fmt.Errorf("blocked unsafe tar hardlink %q -> %q", header.Name, header.Linkname)
+			}
+			if err := ensureSafeArchiveAncestors(tmpDir, oldPath); err != nil {
+				return err
+			}
+			if info, err := os.Lstat(oldPath); err != nil || info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("unsafe hardlink target %q -> %q", header.Name, header.Linkname)
+			}
+			if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
+				return fmt.Errorf("failed to create parent directory for hardlink %s: %w", cleanName, err)
+			}
 			_ = os.Remove(targetPath)
-			oldPath := filepath.Join(targetDir, header.Linkname)
-			_ = os.Link(oldPath, targetPath)
+			if err := os.Link(oldPath, targetPath); err != nil {
+				return fmt.Errorf("failed to create hardlink %s -> %s: %w", cleanName, linkClean, err)
+			}
 		}
 	}
 
-	// If executed under sudo, restore ownership of the downloaded image directory to SUDO_USER
+	if !isRootfsValid(tmpDir) {
+		return fmt.Errorf("extracted archive does not contain a runnable shell (/bin/sh or /bin/bash)")
+	}
+
+	// If executed under sudo, restore ownership using Lchown so symlinks never modify host targets.
 	if sudoUser := os.Getenv("SUDO_USER"); sudoUser != "" && os.Geteuid() == 0 {
 		if u, err := user.Lookup(sudoUser); err == nil {
 			uid, _ := strconv.Atoi(u.Uid)
 			gid, _ := strconv.Atoi(u.Gid)
-			_ = filepath.Walk(filepath.Dir(targetDir), func(p string, info os.FileInfo, err error) error {
+			_ = os.Lchown(parentDir, uid, gid)
+			_ = filepath.WalkDir(tmpDir, func(p string, d fs.DirEntry, err error) error {
 				if err == nil {
-					_ = os.Chown(p, uid, gid)
+					_ = os.Lchown(p, uid, gid)
 				}
 				return nil
 			})
 		}
 	}
 
+	_ = removeAllSafe(targetDir)
+	if err := os.Rename(tmpDir, targetDir); err != nil {
+		return fmt.Errorf("failed to finalize rootfs directory: %w", err)
+	}
+	success = true
 	return nil
 }
 
-// synthesizeLanguageImage clones base Alpine into an atomic staging directory and installs apkPkg
+// synthesizeLanguageImage clones base Alpine into a unique staging directory and installs apkPkg
 // inside an unprivileged user/mount namespace so language synthesis works 100% rootless.
 func synthesizeLanguageImage(baseRootfs, targetRootfs, apkPkg string) error {
-	stagingRootfs := targetRootfs + ".tmp"
-	_ = os.RemoveAll(stagingRootfs)
-	_ = os.RemoveAll(targetRootfs)
+	parentDir := filepath.Dir(targetRootfs)
+	if err := os.MkdirAll(parentDir, 0755); err != nil {
+		return err
+	}
+	stagingRootfs, err := os.MkdirTemp(parentDir, "rootfs.tmp-*")
+	if err != nil {
+		return fmt.Errorf("failed to create synthesis staging dir: %w", err)
+	}
+	_ = os.Chmod(stagingRootfs, 0755)
 
 	success := false
 	defer func() {
 		if !success {
-			_ = os.RemoveAll(stagingRootfs)
+			_ = removeAllSafe(stagingRootfs)
 		}
 	}()
-
-	if err := os.MkdirAll(stagingRootfs, 0755); err != nil {
-		return err
-	}
 
 	// 1. Copy base rootfs (fast file copy)
 	copyCmd := exec.Command("cp", "-a", baseRootfs+"/.", stagingRootfs)
@@ -364,6 +538,21 @@ func synthesizeLanguageImage(baseRootfs, targetRootfs, apkPkg string) error {
 		return fmt.Errorf("apk add %s failed: %v (%s)", apkPkg, err, string(out))
 	}
 
+	if sudoUser := os.Getenv("SUDO_USER"); sudoUser != "" && os.Geteuid() == 0 {
+		if u, err := user.Lookup(sudoUser); err == nil {
+			uid, _ := strconv.Atoi(u.Uid)
+			gid, _ := strconv.Atoi(u.Gid)
+			_ = os.Lchown(parentDir, uid, gid)
+			_ = filepath.WalkDir(stagingRootfs, func(p string, d fs.DirEntry, err error) error {
+				if err == nil {
+					_ = os.Lchown(p, uid, gid)
+				}
+				return nil
+			})
+		}
+	}
+
+	_ = removeAllSafe(targetRootfs)
 	if err := os.Rename(stagingRootfs, targetRootfs); err != nil {
 		return fmt.Errorf("failed to finalize synthesized rootfs: %w", err)
 	}

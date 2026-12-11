@@ -218,8 +218,12 @@ func child() {
 		_, _ = readyFD.Write([]byte{1})
 		_ = readyFD.Close()
 		buf := make([]byte, 1)
-		_, _ = goFD.Read(buf)
+		n, err := goFD.Read(buf)
 		_ = goFD.Close()
+		if err != nil || n != 1 || buf[0] != 1 {
+			fmt.Fprintln(os.Stderr, "Silo Child Error: Host aborted pre-exec cgroup handshake; refusing unguarded exec")
+			os.Exit(1)
+		}
 		_ = os.Unsetenv("SILO_SYNC")
 	}
 

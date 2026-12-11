@@ -1,6 +1,9 @@
 package main
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,7 +37,7 @@ func TestGetDirSize(t *testing.T) {
 	f1 := filepath.Join(tempDir, "file1.txt")
 	f2 := filepath.Join(tempDir, "file2.txt")
 
-	_ = os.WriteFile(f1, []byte("12345"), 0644)  // 5 bytes
+	_ = os.WriteFile(f1, []byte("12345"), 0644)   // 5 bytes
 	_ = os.WriteFile(f2, []byte("1234567"), 0644) // 7 bytes
 
 	size, err := getDirSize(tempDir)
@@ -147,7 +150,7 @@ func TestParseResourceFlags(t *testing.T) {
 	})
 
 	t.Run("Full run resource flags", func(t *testing.T) {
-		cfg, err := parseRunConfig([]string{"-m", "128m", "--pids=12", "-t", "2s", "--cpus", "0.5", "./app.py", "--arg"})
+		cfg, err := parseRunConfig([]string{"-m", "128m", "--pids=12", "-t", "2s", "--cpus", "0.5", "--allow-root", "./app.py", "--arg"})
 		if err != nil {
 			t.Fatalf("parseRunConfig failed: %v", err)
 		}
@@ -162,6 +165,9 @@ func TestParseResourceFlags(t *testing.T) {
 		}
 		if cfg.CPUs != 0.5 {
 			t.Errorf("CPUs = %v, want 0.5", cfg.CPUs)
+		}
+		if !cfg.AllowRoot {
+			t.Errorf("AllowRoot = false, want true")
 		}
 		if len(cfg.PayloadArgs) != 2 || cfg.PayloadArgs[0] != "./app.py" {
 			t.Errorf("PayloadArgs = %v, want [./app.py --arg]", cfg.PayloadArgs)
@@ -181,4 +187,174 @@ func TestParseResourceFlags(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestRemoveAllSafeSkipsSymlinks(t *testing.T) {
+	base := t.TempDir()
+	outsideFile := filepath.Join(base, "host-secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("keep"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	outsideDir := filepath.Join(base, "host-dir")
+	if err := os.MkdirAll(outsideDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	victim := filepath.Join(base, "rootfs")
+	if err := os.MkdirAll(victim, 0755); err != nil {
+		t.Fatal(err)
+	}
+	roFile := filepath.Join(victim, "readonly.txt")
+	if err := os.WriteFile(roFile, []byte("ro"), 0444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(victim, "link-file")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(victim, "link-dir")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := removeAllSafe(victim); err != nil {
+		t.Fatalf("removeAllSafe failed: %v", err)
+	}
+	if _, err := os.Stat(victim); !os.IsNotExist(err) {
+		t.Fatalf("expected victim directory to be removed")
+	}
+
+	fInfo, err := os.Stat(outsideFile)
+	if err != nil {
+		t.Fatalf("outside file damaged: %v", err)
+	}
+	if fInfo.Mode().Perm() != 0644 {
+		t.Errorf("outside file permissions mutated: got %04o, want 0644", fInfo.Mode().Perm())
+	}
+	dInfo, err := os.Stat(outsideDir)
+	if err != nil {
+		t.Fatalf("outside dir damaged: %v", err)
+	}
+	if dInfo.Mode().Perm() != 0755 {
+		t.Errorf("outside dir permissions mutated: got %04o, want 0755", dInfo.Mode().Perm())
+	}
+}
+
+func TestValidateImageName(t *testing.T) {
+	for _, okName := range []string{"alpine", "debian", "python", "ruby"} {
+		if err := validateImageName(okName); err != nil {
+			t.Errorf("validateImageName(%q) unexpected error: %v", okName, err)
+		}
+	}
+	for _, bad := range []string{"", ".", "..", "../etc", "foo/bar", `foo\bar`, "a..b"} {
+		if err := validateImageName(bad); err == nil {
+			t.Errorf("validateImageName(%q) expected error, got nil", bad)
+		}
+	}
+}
+
+func TestExtractTarSecureBlocksEscapeAndExtractsValid(t *testing.T) {
+	buildTarGz := func(entries []struct {
+		name     string
+		typeflag byte
+		body     string
+		linkname string
+		mode     int64
+	}) *bytes.Reader {
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(gz)
+		for _, e := range entries {
+			mode := e.mode
+			if mode == 0 {
+				mode = 0644
+			}
+			_ = tw.WriteHeader(&tar.Header{
+				Name:     e.name,
+				Typeflag: e.typeflag,
+				Size:     int64(len(e.body)),
+				Linkname: e.linkname,
+				Mode:     mode,
+			})
+			if e.typeflag == tar.TypeReg && len(e.body) > 0 {
+				_, _ = tw.Write([]byte(e.body))
+			}
+		}
+		_ = tw.Close()
+		_ = gz.Close()
+		return bytes.NewReader(buf.Bytes())
+	}
+
+	t.Run("Rejects symlink escape write", func(t *testing.T) {
+		outside := t.TempDir()
+		gz, err := gzip.NewReader(buildTarGz([]struct {
+			name     string
+			typeflag byte
+			body     string
+			linkname string
+			mode     int64
+		}{
+			{name: "evil", typeflag: tar.TypeSymlink, linkname: outside},
+			{name: "evil/pwned", typeflag: tar.TypeReg, body: "owned"},
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer gz.Close()
+
+		target := filepath.Join(t.TempDir(), "rootfs")
+		if err := extractTarGzSecure(gz, target); err == nil {
+			t.Fatalf("expected symlink escape tarball to fail")
+		}
+		if _, err := os.Stat(filepath.Join(outside, "pwned")); !os.IsNotExist(err) {
+			t.Fatalf("symlink escape wrote file outside targetDir!")
+		}
+	})
+
+	t.Run("Extracts valid minirootfs atomically", func(t *testing.T) {
+		gz, err := gzip.NewReader(buildTarGz([]struct {
+			name     string
+			typeflag byte
+			body     string
+			linkname string
+			mode     int64
+		}{
+			{name: "bin", typeflag: tar.TypeDir, mode: 0755},
+			{name: "bin/busybox", typeflag: tar.TypeReg, body: "elf", mode: 0755},
+			{name: "bin/sh", typeflag: tar.TypeSymlink, linkname: "busybox"},
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer gz.Close()
+
+		target := filepath.Join(t.TempDir(), "rootfs")
+		if err := extractTarGzSecure(gz, target); err != nil {
+			t.Fatalf("expected valid tarball extraction to succeed: %v", err)
+		}
+		if !isRootfsValid(target) {
+			t.Fatalf("expected extracted rootfs to pass isRootfsValid")
+		}
+	})
+}
+
+func TestPurgeInactiveDirEntriesSkipsActive(t *testing.T) {
+	dir := t.TempDir()
+	active := filepath.Join(dir, "inst-active")
+	stale := filepath.Join(dir, "inst-stale")
+	_ = os.MkdirAll(active, 0755)
+	_ = os.MkdirAll(stale, 0755)
+	_ = os.WriteFile(filepath.Join(stale, "data"), []byte("12345"), 0644)
+
+	reclaimed, skipped, err := purgeInactiveDirEntries(dir, map[string]bool{filepath.Clean(active): true})
+	if err != nil {
+		t.Fatalf("purgeInactiveDirEntries error: %v", err)
+	}
+	if skipped != 1 || reclaimed < 5 {
+		t.Errorf("unexpected counts: reclaimed=%d skipped=%d", reclaimed, skipped)
+	}
+	if _, err := os.Stat(active); err != nil {
+		t.Errorf("active directory should be preserved: %v", err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Errorf("stale directory should be deleted")
+	}
 }

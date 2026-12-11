@@ -75,6 +75,9 @@ type CrashReport struct {
 
 // GetRuntimeDir returns a user-isolated path for ephemeral instances and crash dumps
 func GetRuntimeDir() string {
+	if dir := os.Getenv("SILO_RUNTIME_DIR"); dir != "" {
+		return dir
+	}
 	return fmt.Sprintf("/tmp/silo-%d", os.Getuid())
 }
 

@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"syscall"
 )
 
 const Version = "v0.4.2"
@@ -33,12 +34,14 @@ func usage(exitCode int) {
 	fmt.Println("      --pids <count>                Set maximum process ceiling (default 50)")
 	fmt.Println("  -t, --timeout <duration>          Enforce wall-clock execution timeout (e.g. 2s, 500ms)")
 	fmt.Println("      --cpus <quota>                Cap CPU bandwidth in cores via cpu.max (e.g. 0.5, 1.5)")
+	fmt.Println("      --allow-root                  Allow running containers as host root (disables userns isolation)")
 	fmt.Println()
 	fmt.Println("Flags for 'purge':")
 	fmt.Println("  --all                             Purge images, instances, and crash dumps (default)")
 	fmt.Println("  --images                          Purge only cached container images")
 	fmt.Println("  --instances                       Purge only abandoned ephemeral instance layers")
 	fmt.Println("  --crashes                         Purge only crash post-mortem reports")
+	fmt.Println("  -f, --force                       Force removal even when containers appear active")
 	os.Exit(exitCode)
 }
 
@@ -50,6 +53,7 @@ func printVersion() {
 
 // ensureUserScope ensures rootless containers run within the user's delegated systemd slice,
 // allowing full Cgroups v2 control without requiring root or sudo.
+// Uses syscall.Exec into systemd-run so no wrapper parent intercepts or drops signals.
 func ensureUserScope() {
 	if os.Geteuid() == 0 || os.Getenv("SILO_IN_USER_SCOPE") != "" {
 		return
@@ -63,19 +67,17 @@ func ensureUserScope() {
 
 	// If running inside a terminal session scope (session-*.scope), migrate into user@<uid>.service
 	if strings.Contains(cgroup, "session-") && strings.Contains(cgroup, ".scope") {
-		if _, err := exec.LookPath("systemd-run"); err == nil {
-			os.Setenv("SILO_IN_USER_SCOPE", "1")
-			cmd := exec.Command("systemd-run", append([]string{"--user", "--scope", "--quiet", "--", os.Args[0]}, os.Args[1:]...)...)
-			cmd.Stdin = os.Stdin
-			cmd.Stdout = os.Stdout
-			cmd.Stderr = os.Stderr
-			if err := cmd.Run(); err != nil {
-				if exitErr, ok := err.(*exec.ExitError); ok {
-					os.Exit(exitErr.ExitCode())
-				}
+		if systemdRun, err := exec.LookPath("systemd-run"); err == nil {
+			exePath, err := os.Readlink("/proc/self/exe")
+			if err != nil || exePath == "" {
+				exePath = os.Args[0]
+			}
+			argv := append([]string{systemdRun, "--user", "--scope", "--quiet", "--", exePath}, os.Args[1:]...)
+			env := append(os.Environ(), "SILO_IN_USER_SCOPE=1")
+			if err := syscall.Exec(systemdRun, argv, env); err != nil {
+				fmt.Fprintf(os.Stderr, "Silo Error: Failed to re-exec inside systemd user scope: %v\n", err)
 				os.Exit(1)
 			}
-			os.Exit(0)
 		}
 	}
 }

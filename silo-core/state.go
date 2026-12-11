@@ -58,11 +58,11 @@ type LiveContainerSnapshot struct {
 
 // FSEntry represents a single file or directory inside a container's OverlayFS or image rootfs.
 type FSEntry struct {
-	Name       string
-	RelPath    string
-	IsDir      bool
-	Size       int64
-	LayerTag   string // "UPPER", "LOWER", "WHITE", "HOST"
+	Name     string
+	RelPath  string
+	IsDir    bool
+	Size     int64
+	LayerTag string // "UPPER", "LOWER", "WHITE", "HOST"
 }
 
 // lockedWriter synchronizes concurrent writes from os/exec stdout/stderr pipe goroutines.
