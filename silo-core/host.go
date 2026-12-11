@@ -24,6 +24,10 @@ type RunConfig struct {
 	Timeout     time.Duration
 	CPUs        float64
 	AllowRoot   bool
+	AllowNet    bool
+	NoSeccomp   bool
+	Init        bool
+	EnvVars     []string
 	PayloadArgs []string
 }
 
@@ -263,6 +267,29 @@ func parseRunConfig(args []string) (*RunConfig, error) {
 			i = nextIdx
 		case "--allow-root":
 			cfg.AllowRoot = true
+		case "--net":
+			cfg.AllowNet = true
+		case "--no-seccomp":
+			cfg.NoSeccomp = true
+		case "--init":
+			cfg.Init = true
+		case "-e", "--env":
+			val, nextIdx, err := nextFlagValue(args, i, key, inlineVal, hasEq)
+			if err != nil {
+				return nil, err
+			}
+			if !strings.Contains(val, "=") {
+				if hostVal, ok := os.LookupEnv(val); ok {
+					cfg.EnvVars = append(cfg.EnvVars, val+"="+hostVal)
+				}
+			} else {
+				envKey, _, _ := strings.Cut(val, "=")
+				if envKey == "" {
+					return nil, fmt.Errorf("invalid environment variable %q", val)
+				}
+				cfg.EnvVars = append(cfg.EnvVars, val)
+			}
+			i = nextIdx
 		case "-v", "--volume":
 			if hasEq {
 				v := parseVolumeArg(inlineVal)
@@ -306,8 +333,13 @@ func parseRunConfig(args []string) (*RunConfig, error) {
 func newContainerCmd(childArgs []string, overlay *OverlayFS, cfg *RunConfig, readyW, goR *os.File, logTee io.Writer) *exec.Cmd {
 	cmd := exec.Command("/proc/self/exe", append([]string{"child"}, childArgs...)...)
 
+	cloneFlags := uintptr(syscall.CLONE_NEWUTS | syscall.CLONE_NEWPID | syscall.CLONE_NEWNS | cloneNewIPC)
+	if !cfg.AllowNet {
+		cloneFlags |= syscall.CLONE_NEWNET
+	}
+
 	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Cloneflags: syscall.CLONE_NEWUTS | syscall.CLONE_NEWPID | syscall.CLONE_NEWNS,
+		Cloneflags: cloneFlags,
 		Pdeathsig:  syscall.SIGKILL,
 	}
 
@@ -323,14 +355,25 @@ func newContainerCmd(childArgs []string, overlay *OverlayFS, cfg *RunConfig, rea
 		cmd.SysProcAttr.GidMappingsEnableSetgroups = false
 	}
 
-	cmd.Env = append(os.Environ(),
-		"SILO_INSTANCE="+overlay.InstanceDir,
-		"SILO_LOWER="+overlay.LowerDir,
-		"SILO_UPPER="+overlay.UpperDir,
-		"SILO_WORK="+overlay.WorkDir,
-		"SILO_MERGED="+overlay.MergedDir,
+	// Pass only internal SILO_* bootstrap settings and explicit -e/--env vars (never leak host os.Environ).
+	cmd.Env = []string{
+		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+		"SILO_INSTANCE=" + overlay.InstanceDir,
+		"SILO_LOWER=" + overlay.LowerDir,
+		"SILO_UPPER=" + overlay.UpperDir,
+		"SILO_WORK=" + overlay.WorkDir,
+		"SILO_MERGED=" + overlay.MergedDir,
 		"SILO_SYNC=1",
-	)
+	}
+	if cfg.NoSeccomp {
+		cmd.Env = append(cmd.Env, "SILO_NO_SECCOMP=1")
+	}
+	if cfg.Init {
+		cmd.Env = append(cmd.Env, "SILO_INIT=1")
+	}
+	for idx, kv := range cfg.EnvVars {
+		cmd.Env = append(cmd.Env, fmt.Sprintf("SILO_PASS_ENV_%d=%s", idx, kv))
+	}
 
 	if len(cfg.Volumes) > 0 {
 		cmd.Env = append(cmd.Env, "SILO_VOLUMES="+strings.Join(cfg.Volumes, ";"))
@@ -622,6 +665,9 @@ func run(cfg *RunConfig) int {
 	catastrophe := inspectCgroup(cmd.Process.Pid, limits)
 	if cmdErr != nil {
 		if exitError, ok := cmdErr.(*exec.ExitError); ok {
+			if ws, ok := exitError.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+				return 128 + int(ws.Signal())
+			}
 			return exitError.ExitCode()
 		}
 		return 1

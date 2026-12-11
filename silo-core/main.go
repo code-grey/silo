@@ -34,6 +34,10 @@ func usage(exitCode int) {
 	fmt.Println("      --pids <count>                Set maximum process ceiling (default 50)")
 	fmt.Println("  -t, --timeout <duration>          Enforce wall-clock execution timeout (e.g. 2s, 500ms)")
 	fmt.Println("      --cpus <quota>                Cap CPU bandwidth in cores via cpu.max (e.g. 0.5, 1.5)")
+	fmt.Println("  -e, --env <KEY[=VAL]>             Explicitly pass an environment variable into the container")
+	fmt.Println("      --net                         Share host network namespace (isolated by default)")
+	fmt.Println("      --init                        Run minimal PID 1 reaper/signal-forwarder inside container")
+	fmt.Println("      --no-seccomp                  Disable default seccomp-bpf syscall filter")
 	fmt.Println("      --allow-root                  Allow running containers as host root (disables userns isolation)")
 	fmt.Println()
 	fmt.Println("Flags for 'purge':")
@@ -48,7 +52,7 @@ func usage(exitCode int) {
 func printVersion() {
 	fmt.Printf("Silo Container Runtime %s (%s/%s)\n", Version, runtime.GOOS, runtime.GOARCH)
 	fmt.Println("Storage Engine: Ephemeral OverlayFS (kernel)")
-	fmt.Println("Isolation: Namespaces (PID, Mount, UTS, User/Rootless) + Cgroups v2")
+	fmt.Println("Isolation: Namespaces (PID, Mount, UTS, IPC, Net, Cgroup, User) + Cgroups v2 + Seccomp")
 }
 
 // ensureUserScope ensures rootless containers run within the user's delegated systemd slice,

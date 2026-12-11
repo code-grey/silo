@@ -149,7 +149,7 @@ func isProcessAlive(pid int) bool {
 // readNamespaces reads /proc/<pid>/ns/* symlink targets (e.g. "pid:[4026532401]").
 func readNamespaces(pid int) map[string]string {
 	ns := make(map[string]string)
-	for _, kind := range []string{"pid", "mnt", "uts", "user", "net"} {
+	for _, kind := range []string{"pid", "mnt", "uts", "user", "net", "ipc", "cgroup"} {
 		target, err := os.Readlink(fmt.Sprintf("/proc/%d/ns/%s", pid, kind))
 		if err == nil {
 			ns[kind] = target

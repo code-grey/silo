@@ -4,7 +4,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -194,6 +197,7 @@ func child() {
 		fmt.Fprintf(os.Stderr, "Silo Child Error: mount proc failed: %v\n", err)
 		os.Exit(1)
 	}
+	maskProcSensitivePaths(mergedDir)
 
 	Thought("pivot_root", "Swapping container root to %s and detaching old root.", mergedDir)
 	if err := pivotRoot(mergedDir); err != nil {
@@ -224,7 +228,11 @@ func child() {
 		os.Exit(1)
 	}
 
-	// Handshake with host supervisor so final pids.max clamps right before execve collapses Go threads to 1.
+	noSeccomp := os.Getenv("SILO_NO_SECCOMP") == "1"
+	useInit := os.Getenv("SILO_INIT") == "1"
+	payloadEnv := extractPayloadEnv()
+
+	// Handshake with host supervisor so final pids.max clamps right before lockdown & execve.
 	if os.Getenv("SILO_SYNC") == "1" {
 		readyFD := os.NewFile(3, "silo-ready")
 		goFD := os.NewFile(4, "silo-go")
@@ -240,9 +248,132 @@ func child() {
 		_ = os.Unsetenv("SILO_SYNC")
 	}
 
+	// Unshare cgroup namespace AFTER host moved this PID into silo-<pid> so /proc/self/cgroup virtualizes cleanly.
+	_ = syscall.Unshare(cloneNewCgroup)
+
+	// Drop capabilities, set PR_SET_NO_NEW_PRIVS, and install seccomp-bpf filter.
+	if err := applySandboxLockdown(noSeccomp); err != nil {
+		fmt.Fprintf(os.Stderr, "Silo Child Error: sandbox lockdown failed: %v\n", err)
+		os.Exit(1)
+	}
+
+	if useInit {
+		Thought("Exec", "Starting container PID 1 reaper and spawning '%s' as child PID...", path)
+		os.Exit(runContainerInit(path, os.Args[2:], payloadEnv))
+	}
+
 	Thought("Exec", "Invoking syscall.Exec(%s) — Go runtime replaced, payload is PID 1!", path)
-	if err := syscall.Exec(path, os.Args[2:], os.Environ()); err != nil {
+	if err := syscall.Exec(path, os.Args[2:], payloadEnv); err != nil {
 		fmt.Fprintf(os.Stderr, "Error running syscall.Exec - %s\n", err)
 		os.Exit(1)
 	}
+}
+
+// extractPayloadEnv constructs a sanitized container environment without host secrets or SILO_* internal vars.
+func extractPayloadEnv() []string {
+	envMap := map[string]string{
+		"PATH":           "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+		"HOME":           "/root",
+		"TERM":           "xterm-256color",
+		"LANG":           "C.UTF-8",
+		"SILO_CONTAINER": "1",
+	}
+
+	type passEntry struct {
+		idx int
+		k   string
+		v   string
+	}
+	var extras []passEntry
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(entry, "SILO_PASS_ENV_") {
+			continue
+		}
+		rest := strings.TrimPrefix(entry, "SILO_PASS_ENV_")
+		idxStr, kv, ok := strings.Cut(rest, "=")
+		if !ok {
+			continue
+		}
+		idx, err := strconv.Atoi(idxStr)
+		if err != nil {
+			continue
+		}
+		k, v, hasEq := strings.Cut(kv, "=")
+		if hasEq && k != "" {
+			extras = append(extras, passEntry{idx: idx, k: k, v: v})
+		}
+	}
+	sort.Slice(extras, func(i, j int) bool { return extras[i].idx < extras[j].idx })
+	for _, e := range extras {
+		envMap[e.k] = e.v
+	}
+
+	keys := make([]string, 0, len(envMap))
+	for k := range envMap {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+envMap[k])
+	}
+	return out
+}
+
+// runContainerInit runs as container PID 1 to forward signals and reap orphaned zombies cleanly.
+func runContainerInit(path string, args []string, env []string) int {
+	cmd := exec.Command(path, args[1:]...)
+	cmd.Path = path
+	cmd.Args = args
+	cmd.Env = env
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	if err := cmd.Start(); err != nil {
+		fmt.Fprintf(os.Stderr, "Silo Init Error: failed to start %s: %v\n", path, err)
+		return 1
+	}
+
+	childPID := cmd.Process.Pid
+	sigChan := make(chan os.Signal, 8)
+	signal.Notify(sigChan, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT)
+	defer signal.Stop(sigChan)
+
+	stopFwd := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case sig := <-sigChan:
+				if sysSig, ok := sig.(syscall.Signal); ok {
+					_ = syscall.Kill(childPID, sysSig)
+				}
+			case <-stopFwd:
+				return
+			}
+		}
+	}()
+
+	exitCode := 0
+	for {
+		var ws syscall.WaitStatus
+		wpid, err := syscall.Wait4(-1, &ws, 0, nil)
+		if err == syscall.EINTR {
+			continue
+		}
+		if err != nil {
+			break
+		}
+		if wpid == childPID {
+			if ws.Signaled() {
+				exitCode = 128 + int(ws.Signal())
+			} else {
+				exitCode = ws.ExitStatus()
+			}
+			break
+		}
+	}
+	close(stopFwd)
+	return exitCode
 }

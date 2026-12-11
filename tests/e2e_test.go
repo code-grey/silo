@@ -552,3 +552,69 @@ func TestE2E_ResourceFlags(t *testing.T) {
 		}
 	})
 }
+
+// =========================================================================
+// TEST SUITE 8: Sandbox Hardening (Net, IPC, Clean Env, Caps, Seccomp, Init)
+// =========================================================================
+
+func TestE2E_SandboxHardening(t *testing.T) {
+	t.Run("Network_IPC_Cgroup_NS_And_Clean_Env", func(t *testing.T) {
+		hostNetNS, _ := os.Readlink("/proc/self/ns/net")
+		hostIPCNS, _ := os.Readlink("/proc/self/ns/ipc")
+
+		env := []string{"HOST_SECRET_TOKEN=super_secret_should_not_leak"}
+		cmdStr := "echo NET=$(readlink /proc/self/ns/net); echo IPC=$(readlink /proc/self/ns/ipc); echo CGROUP=$(cat /proc/self/cgroup); echo TCPLINES=$(wc -l < /proc/net/tcp); env"
+		stdout, stderr, code := runSiloWithEnv(t, "", env, "run", "--image", "alpine", "-e", "EXPLICIT_VAR=allowed_ok", "/bin/sh", "-c", cmdStr)
+		if code != 0 {
+			t.Fatalf("Sandbox inspection failed (code %d): %s", code, stderr)
+		}
+		if hostNetNS != "" && strings.Contains(stdout, "NET="+hostNetNS) {
+			t.Errorf("Container shared host network namespace %s!", hostNetNS)
+		}
+		if hostIPCNS != "" && strings.Contains(stdout, "IPC="+hostIPCNS) {
+			t.Errorf("Container shared host IPC namespace %s!", hostIPCNS)
+		}
+		if !strings.Contains(stdout, "TCPLINES=1") {
+			t.Errorf("Expected isolated empty /proc/net/tcp (header line only), got:\n%s", stdout)
+		}
+		if strings.Contains(stdout, "HOST_SECRET_TOKEN") || strings.Contains(stdout, "SILO_INSTANCE=") {
+			t.Errorf("Host or internal SILO_* env leaked into container:\n%s", stdout)
+		}
+		if !strings.Contains(stdout, "EXPLICIT_VAR=allowed_ok") {
+			t.Errorf("Explicit -e var missing from container env:\n%s", stdout)
+		}
+	})
+
+	t.Run("Capabilities_Dropped_NoNewPrivs_And_Seccomp_Enforced", func(t *testing.T) {
+		cmdStr := "grep -E '^(CapEff|CapBnd|NoNewPrivs|Seccomp):' /proc/self/status; mount -t tmpfs none /tmp 2>&1 || echo MOUNT_BLOCKED; unshare -m true 2>&1 || echo UNSHARE_BLOCKED"
+		stdout, stderr, code := runSilo(t, "", "run", "--image", "alpine", "/bin/sh", "-c", cmdStr)
+		if code != 0 {
+			t.Fatalf("Lockdown verification failed (code %d): stdout=%s stderr=%s", code, stdout, stderr)
+		}
+		for _, expected := range []string{
+			"CapEff:\t0000000000000000",
+			"CapBnd:\t0000000000000000",
+			"NoNewPrivs:\t1",
+			"Seccomp:\t2",
+			"MOUNT_BLOCKED",
+			"UNSHARE_BLOCKED",
+		} {
+			if !strings.Contains(stdout, expected) {
+				t.Errorf("Expected %q in container status output, got:\n%s", expected, stdout)
+			}
+		}
+		if !strings.Contains(stdout, "Operation not permitted") && !strings.Contains(stdout, "permission denied") {
+			t.Errorf("Expected mount/unshare inside seccomp sandbox to fail with EPERM, got:\n%s", stdout)
+		}
+	})
+
+	t.Run("Init_Mode_Signal_Forwarding_And_Exit_Status", func(t *testing.T) {
+		stdout, stderr, code := runSilo(t, "", "run", "--image", "alpine", "--init", "/bin/sh", "-c", "kill -TERM $$; echo SURVIVED")
+		if code != 143 {
+			t.Errorf("Expected --init signal termination exit code 143 (128+15), got %d (stdout=%q stderr=%q)", code, stdout, stderr)
+		}
+		if strings.Contains(stdout, "SURVIVED") {
+			t.Errorf("Process survived SIGTERM under --init mode!")
+		}
+	})
+}
