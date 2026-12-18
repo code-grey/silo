@@ -22,8 +22,8 @@ fi
 echo "=================================================="
 echo " [SILO TEST HARNESS] Building binary at repo root"
 echo "=================================================="
-printf "Compiling ./silo (-ldflags=\"-s -w\") from ./silo-core ... "
-(cd silo-core && "$GO_BIN" build -ldflags="-s -w" -o ../silo .)
+printf "Compiling static ./silo (CGO_ENABLED=0 -ldflags=\"-s -w\") from ./silo-core ... "
+(cd silo-core && CGO_ENABLED=0 "$GO_BIN" build -ldflags="-s -w" -o ../silo .)
 echo "✓ Done ($(ls -lh silo | awk '{print $5}'))"
 echo ""
 

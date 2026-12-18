@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // siloBinaryPath locates the compiled silo binary at the repository root
@@ -433,6 +434,44 @@ func TestE2E_CLI_Commands(t *testing.T) {
 		}
 		if !strings.Contains(out.String(), "AppArmor Policy") || !strings.Contains(out.String(), "[✗]") {
 			t.Errorf("Expected [✗] failure for AppArmor Policy in wrench output, got:\n%s", out.String())
+		}
+	})
+
+	t.Run("PS_Command", func(t *testing.T) {
+		rtDir := t.TempDir()
+		env := []string{"SILO_RUNTIME_DIR=" + rtDir}
+
+		emptyOut, emptyErr, emptyCode := runSiloWithEnv(t, "", env, "ps")
+		if emptyCode != 0 || !strings.Contains(emptyOut, "No running Silo containers.") {
+			t.Fatalf("Expected empty silo ps output (code=%d): stdout=%s stderr=%s", emptyCode, emptyOut, emptyErr)
+		}
+
+		cmd := exec.Command(siloBinaryPath(t), "run", "--image", "alpine", "-t", "5s", "/bin/sh", "-c", "sleep 3")
+		cmd.Env = append(os.Environ(), env...)
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("Failed starting container for silo ps test: %v", err)
+		}
+		defer func() {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}()
+
+		var psOut, qOut string
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			out, _, code := runSiloWithEnv(t, "", env, "ps")
+			if code == 0 && strings.Contains(out, "alpine") && strings.Contains(out, "RUNNING") {
+				psOut = out
+				qOut, _, _ = runSiloWithEnv(t, "", env, "ps", "-q")
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if psOut == "" {
+			t.Fatalf("Expected silo ps to show live alpine container before timeout")
+		}
+		if strings.TrimSpace(qOut) == "" {
+			t.Errorf("Expected silo ps -q to print live container PID")
 		}
 	})
 }
