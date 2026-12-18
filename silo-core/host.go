@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -22,6 +23,11 @@ type RunConfig struct {
 	PIDsLimit   string
 	Timeout     time.Duration
 	CPUs        float64
+	AllowRoot   bool
+	AllowNet    bool
+	NoSeccomp   bool
+	Init        bool
+	EnvVars     []string
 	PayloadArgs []string
 }
 
@@ -146,6 +152,44 @@ func parseVolumeArg(vol string) string {
 	return fmt.Sprintf("%s:%s:%s", hostPath, containerPath, mode)
 }
 
+// isExplicitVolumeArg reports whether the token following `-v` should be consumed as a volume spec.
+func isExplicitVolumeArg(next string) bool {
+	if strings.Contains(next, ":") || next == "." {
+		return true
+	}
+	if !strings.HasPrefix(next, "-") {
+		if info, err := os.Stat(next); err == nil && info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+// mapHostPayloadToVolume maps a host file inside a bind-mounted volume to its in-container path.
+func mapHostPayloadToVolume(hostPayload string, volumes []string) (string, bool) {
+	absPayload, err := filepath.Abs(hostPayload)
+	if err != nil {
+		return "", false
+	}
+	for _, spec := range volumes {
+		parts := strings.Split(spec, ":")
+		if len(parts) < 2 {
+			continue
+		}
+		hostVol := filepath.Clean(parts[0])
+		containerVol := filepath.Clean("/" + parts[1])
+		rel, err := filepath.Rel(hostVol, absPayload)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		if rel == "." {
+			return containerVol, true
+		}
+		return filepath.ToSlash(filepath.Join(containerVol, rel)), true
+	}
+	return "", false
+}
+
 // parseRunConfig extracts and validates flags from the command line arguments
 func parseRunConfig(args []string) (*RunConfig, error) {
 	cfg := &RunConfig{}
@@ -221,12 +265,39 @@ func parseRunConfig(args []string) (*RunConfig, error) {
 			}
 			cfg.CPUs = cpus
 			i = nextIdx
+		case "--allow-root":
+			cfg.AllowRoot = true
+		case "--net":
+			cfg.AllowNet = true
+		case "--no-seccomp":
+			cfg.NoSeccomp = true
+		case "--init":
+			cfg.Init = true
+		case "-e", "--env":
+			val, nextIdx, err := nextFlagValue(args, i, key, inlineVal, hasEq)
+			if err != nil {
+				return nil, err
+			}
+			if !strings.Contains(val, "=") {
+				if hostVal, ok := os.LookupEnv(val); ok {
+					cfg.EnvVars = append(cfg.EnvVars, val+"="+hostVal)
+				}
+			} else {
+				envKey, _, _ := strings.Cut(val, "=")
+				if envKey == "" {
+					return nil, fmt.Errorf("invalid environment variable %q", val)
+				}
+				cfg.EnvVars = append(cfg.EnvVars, val)
+			}
+			i = nextIdx
 		case "-v", "--volume":
 			if hasEq {
-				if v := parseVolumeArg(inlineVal); v != "" {
-					cfg.Volumes = append(cfg.Volumes, v)
+				v := parseVolumeArg(inlineVal)
+				if v == "" {
+					return nil, fmt.Errorf("invalid volume flag %q", arg)
 				}
-			} else if i+1 < len(args) && (strings.Contains(args[i+1], ":") || args[i+1] == ".") {
+				cfg.Volumes = append(cfg.Volumes, v)
+			} else if i+1 < len(args) && isExplicitVolumeArg(args[i+1]) {
 				i++
 				if v := parseVolumeArg(args[i]); v != "" {
 					cfg.Volumes = append(cfg.Volumes, v)
@@ -259,11 +330,17 @@ func parseRunConfig(args []string) (*RunConfig, error) {
 }
 
 // newContainerCmd builds the isolated child process command with namespaces, UID/GID maps, overlay env, and sync pipes.
-func newContainerCmd(childArgs []string, overlay *OverlayFS, cfg *RunConfig, readyW, goR *os.File) *exec.Cmd {
+func newContainerCmd(childArgs []string, overlay *OverlayFS, cfg *RunConfig, readyW, goR *os.File, logTee io.Writer) *exec.Cmd {
 	cmd := exec.Command("/proc/self/exe", append([]string{"child"}, childArgs...)...)
 
+	cloneFlags := uintptr(syscall.CLONE_NEWUTS | syscall.CLONE_NEWPID | syscall.CLONE_NEWNS | cloneNewIPC)
+	if !cfg.AllowNet {
+		cloneFlags |= syscall.CLONE_NEWNET
+	}
+
 	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Cloneflags: syscall.CLONE_NEWUTS | syscall.CLONE_NEWPID | syscall.CLONE_NEWNS,
+		Cloneflags: cloneFlags,
+		Pdeathsig:  syscall.SIGKILL,
 	}
 
 	if os.Geteuid() != 0 {
@@ -278,14 +355,28 @@ func newContainerCmd(childArgs []string, overlay *OverlayFS, cfg *RunConfig, rea
 		cmd.SysProcAttr.GidMappingsEnableSetgroups = false
 	}
 
-	cmd.Env = append(os.Environ(),
-		"SILO_INSTANCE="+overlay.InstanceDir,
-		"SILO_LOWER="+overlay.LowerDir,
-		"SILO_UPPER="+overlay.UpperDir,
-		"SILO_WORK="+overlay.WorkDir,
-		"SILO_MERGED="+overlay.MergedDir,
+	// Pass only internal SILO_* bootstrap settings and explicit -e/--env vars (never leak host os.Environ).
+	cmd.Env = []string{
+		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+		"SILO_INSTANCE=" + overlay.InstanceDir,
+		"SILO_LOWER=" + overlay.LowerDir,
+		"SILO_UPPER=" + overlay.UpperDir,
+		"SILO_WORK=" + overlay.WorkDir,
+		"SILO_MERGED=" + overlay.MergedDir,
 		"SILO_SYNC=1",
-	)
+	}
+	if cfg.NoSeccomp {
+		cmd.Env = append(cmd.Env, "SILO_NO_SECCOMP=1")
+	}
+	if cfg.Init {
+		cmd.Env = append(cmd.Env, "SILO_INIT=1")
+	}
+	if cfg.AllowNet {
+		cmd.Env = append(cmd.Env, "SILO_NET=1")
+	}
+	for idx, kv := range cfg.EnvVars {
+		cmd.Env = append(cmd.Env, fmt.Sprintf("SILO_PASS_ENV_%d=%s", idx, kv))
+	}
 
 	if len(cfg.Volumes) > 0 {
 		cmd.Env = append(cmd.Env, "SILO_VOLUMES="+strings.Join(cfg.Volumes, ";"))
@@ -298,12 +389,23 @@ func newContainerCmd(childArgs []string, overlay *OverlayFS, cfg *RunConfig, rea
 
 	cmd.ExtraFiles = []*os.File{readyW, goR}
 	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	if logTee != nil {
+		cmd.Stdout = io.MultiWriter(os.Stdout, logTee)
+		cmd.Stderr = io.MultiWriter(os.Stderr, logTee)
+	} else {
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+	}
 	return cmd
 }
 
 func run(cfg *RunConfig) int {
+	if os.Geteuid() == 0 && !cfg.AllowRoot {
+		fmt.Fprintln(os.Stderr, "Silo Error: Refusing to run container payload as root (UID 0 disables CLONE_NEWUSER user-namespace isolation).")
+		fmt.Fprintln(os.Stderr, "Run 'silo' without sudo, or pass '--allow-root' if you explicitly intend unisolated root execution.")
+		return 1
+	}
+
 	targetPayload := cfg.PayloadArgs[0]
 
 	// Phase 1: Pre-Flight Runtime Detection
@@ -319,7 +421,7 @@ func run(cfg *RunConfig) int {
 	// Phase 2: Ensure Image is cached or pulled/synthesized
 	baseRootfs, err := EnsureImage(targetImage)
 	if err != nil {
-		fmt.Printf("Silo Error: Failed to resolve rootfs for '%s': %v\n", targetImage, err)
+		fmt.Fprintf(os.Stderr, "Silo Error: Failed to resolve rootfs for '%s': %v\n", targetImage, err)
 		return 1
 	}
 
@@ -327,7 +429,7 @@ func run(cfg *RunConfig) int {
 	Thought("Storage", "Preparing ephemeral OverlayFS workspace on host...")
 	overlay, err := PrepareOverlay(baseRootfs)
 	if err != nil {
-		fmt.Printf("Silo Error: Failed to prepare overlayfs: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Silo Error: Failed to prepare overlayfs: %v\n", err)
 		return 1
 	}
 	defer func() {
@@ -337,35 +439,28 @@ func run(cfg *RunConfig) int {
 
 	childArgs := append([]string{}, cfg.PayloadArgs...)
 
-	// Phase 4: Single-File Payload Injection (only if no workspace volume is mounted)
-	if len(cfg.Volumes) == 0 {
-		if _, err := os.Stat(targetPayload); err == nil {
+	// Phase 4: Payload Resolution (map into mounted volume, or inject host file into ephemeral upperdir)
+	if info, err := os.Stat(targetPayload); err == nil && !info.IsDir() {
+		if mappedPath, inVol := mapHostPayloadToVolume(targetPayload, cfg.Volumes); inVol {
+			childArgs[0] = mappedPath
+		} else {
 			_, inRootfs := os.Stat(filepath.Join(baseRootfs, targetPayload))
 			if inRootfs != nil || strings.HasPrefix(targetPayload, ".") || !filepath.IsAbs(targetPayload) {
 				injectedPath, err := overlay.InjectPayload(targetPayload)
 				if err != nil {
-					fmt.Printf("Silo Error: Failed to inject host payload '%s': %v\n", targetPayload, err)
+					fmt.Fprintf(os.Stderr, "Silo Error: Failed to inject host payload '%s': %v\n", targetPayload, err)
 					return 1
 				}
 				Thought("Payload", "Ingested host file '%s' into ephemeral upperdir (%s) — host directory remains 100%% private", targetPayload, injectedPath)
-
-				if len(inspection.Runner) > 0 {
-					childArgs = append(append([]string{}, inspection.Runner...), injectedPath)
-					if len(cfg.PayloadArgs) > 1 {
-						childArgs = append(childArgs, cfg.PayloadArgs[1:]...)
-					}
-					Thought("Runner", "Auto-wrapping execution with interpreter: %s", strings.Join(childArgs, " "))
-				} else {
-					childArgs[0] = injectedPath
-				}
+				childArgs[0] = injectedPath
 			}
 		}
-	} else {
-		// Volume mounted: auto-wrap runner if executing a script directly in the workspace
-		if len(inspection.Runner) > 0 && len(cfg.PayloadArgs) > 0 && !strings.Contains(cfg.PayloadArgs[0], inspection.Runner[0]) {
-			childArgs = append(append([]string{}, inspection.Runner...), cfg.PayloadArgs...)
-			Thought("Runner", "Auto-wrapping workspace execution with interpreter: %s", strings.Join(childArgs, " "))
-		}
+	}
+
+	// Auto-wrap scripts/bytecode with detected interpreter unless the caller already invokes that interpreter.
+	if len(inspection.Runner) > 0 && len(childArgs) > 0 && filepath.Base(childArgs[0]) != filepath.Base(inspection.Runner[0]) {
+		childArgs = append(append([]string{}, inspection.Runner...), childArgs...)
+		Thought("Runner", "Auto-wrapping execution with interpreter: %s", strings.Join(childArgs, " "))
 	}
 
 	readyR, readyW, err := os.Pipe()
@@ -381,13 +476,26 @@ func run(cfg *RunConfig) int {
 		return 1
 	}
 
-	cmd := newContainerCmd(childArgs, overlay, cfg, readyW, goR)
+	var logPath string
+	var logTee io.Writer
+	if !isInteractiveTTY() || os.Getenv("SILO_TEE_LOG") == "1" {
+		if err := os.MkdirAll(GetLogsDir(), 0700); err == nil {
+			candidatePath := filepath.Join(GetLogsDir(), filepath.Base(overlay.InstanceDir)+".log")
+			if lf, err := os.OpenFile(candidatePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600); err == nil {
+				logPath = candidatePath
+				logTee = &lockedWriter{w: lf, maxBytes: 10 << 20}
+				defer lf.Close()
+			}
+		}
+	}
+
+	cmd := newContainerCmd(childArgs, overlay, cfg, readyW, goR, logTee)
 
 	Thought("Namespaces", "Spawning container supervisor with CLONE_NEWUTS | CLONE_NEWPID | CLONE_NEWNS...")
 	if err := cmd.Start(); err != nil {
 		if os.IsPermission(err) && os.Geteuid() != 0 {
 			if offerRootlessAutoFix() {
-				cmd = newContainerCmd(childArgs, overlay, cfg, readyW, goR)
+				cmd = newContainerCmd(childArgs, overlay, cfg, readyW, goR, logTee)
 				err = cmd.Start()
 			}
 		}
@@ -405,16 +513,18 @@ func run(cfg *RunConfig) int {
 	fmt.Fprintf(os.Stderr, "Silo: Container booted successfully (Host PID: %d)\n", cmd.Process.Pid)
 
 	limits := resolveCgroupConfig(cfg)
+	limits.LogPath = logPath
 	Thought("Cgroups v2", "Allocating cgroup (mem=%sB, pids=%s, cpus=%.2f) for host PID %d...", limits.MemoryLimitBytes, limits.PIDsLimit, limits.CPUs, cmd.Process.Pid)
 	cleanupCgroup, err := setupCgroup(cmd.Process.Pid, limits)
 	if err != nil {
-		_ = readyR.Close()
-		_ = goW.Close()
 		fmt.Fprintf(os.Stderr, "Silo Error: Failed to setup cgroups: %v\n", err)
 		if os.Geteuid() != 0 {
 			fmt.Fprintln(os.Stderr, "Tip: Run 'silo wrench' to inspect Cgroups v2 delegation and systemd user slice readiness.")
 		}
 		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = readyR.Close()
+		_ = goW.Close()
 		return 1
 	}
 	defer func() {
@@ -422,22 +532,32 @@ func run(cfg *RunConfig) int {
 		cleanupCgroup()
 	}()
 
-	// Wait for child to finish Go runtime setup + pivot_root, clamp exact pids.max, then release execve.
-	readyBuf := make([]byte, 1)
-	if n, _ := readyR.Read(readyBuf); n == 1 {
-		if err := applyFinalPIDsLimit(cmd.Process.Pid, limits); err != nil {
-			_ = readyR.Close()
-			_ = goW.Close()
-			fmt.Fprintf(os.Stderr, "Silo Error: %v\n", err)
-			_ = cmd.Process.Kill()
-			return 1
-		}
-		_, _ = goW.Write([]byte{1})
+	cgroupDir := filepath.Join(GetCgroupBaseDir(), fmt.Sprintf("silo-%d", cmd.Process.Pid))
+	var timeoutStr string
+	if cfg.Timeout > 0 {
+		timeoutStr = cfg.Timeout.String()
 	}
-	_ = readyR.Close()
-	_ = goW.Close()
+	saveContainerState(ContainerState{
+		PID:              cmd.Process.Pid,
+		StartTicks:       readProcStartTicks(cmd.Process.Pid),
+		Image:            targetImage,
+		Payload:          targetPayload,
+		Args:             cfg.PayloadArgs,
+		StartedAt:        time.Now().UTC().Format(time.RFC3339Nano),
+		CgroupDir:        cgroupDir,
+		InstanceDir:      overlay.InstanceDir,
+		LowerDir:         overlay.LowerDir,
+		UpperDir:         overlay.UpperDir,
+		MergedDir:        overlay.MergedDir,
+		LogPath:          logPath,
+		MemoryLimitBytes: limits.MemoryLimitBytes,
+		PIDsLimit:        limits.PIDsLimit,
+		CPUsLimit:        limits.CPUs,
+		Timeout:          timeoutStr,
+	})
+	defer removeContainerState(cmd.Process.Pid)
 
-	sigChan := make(chan os.Signal, 1)
+	sigChan := make(chan os.Signal, 2)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(sigChan)
 
@@ -448,6 +568,57 @@ func run(cfg *RunConfig) int {
 		defer timer.Stop()
 		timeoutCh = timer.C
 	}
+
+	// Wait for child to finish Go runtime setup + pivot_root under active signal/timeout guards.
+	type readyRes struct {
+		n   int
+		err error
+	}
+	readyCh := make(chan readyRes, 1)
+	go func() {
+		buf := make([]byte, 1)
+		n, err := readyR.Read(buf)
+		readyCh <- readyRes{n: n, err: err}
+	}()
+
+	select {
+	case res := <-readyCh:
+		if res.err != nil || res.n != 1 {
+			fmt.Fprintln(os.Stderr, "Silo Error: Container child aborted before completing pre-exec handshake")
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			_ = readyR.Close()
+			_ = goW.Close()
+			return 1
+		}
+	case <-timeoutCh:
+		fmt.Fprintf(os.Stderr, "\nSilo: Execution timeout reached (%v) during container setup. Terminating PID %d...\n", cfg.Timeout, cmd.Process.Pid)
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = readyR.Close()
+		_ = goW.Close()
+		reportTimeout(cmd.Process.Pid, cfg.Timeout, limits)
+		return 124
+	case sig := <-sigChan:
+		fmt.Fprintf(os.Stderr, "\nSilo: Intercepted %v during container setup. Terminating PID %d...\n", sig, cmd.Process.Pid)
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = readyR.Close()
+		_ = goW.Close()
+		return 130
+	}
+
+	if err := applyFinalPIDsLimit(cmd.Process.Pid, limits); err != nil {
+		fmt.Fprintf(os.Stderr, "Silo Error: %v\n", err)
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = readyR.Close()
+		_ = goW.Close()
+		return 1
+	}
+	_, _ = goW.Write([]byte{1})
+	_ = readyR.Close()
+	_ = goW.Close()
 
 	done := make(chan error, 1)
 
@@ -498,6 +669,9 @@ func run(cfg *RunConfig) int {
 	catastrophe := inspectCgroup(cmd.Process.Pid, limits)
 	if cmdErr != nil {
 		if exitError, ok := cmdErr.(*exec.ExitError); ok {
+			if ws, ok := exitError.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+				return 128 + int(ws.Signal())
+			}
 			return exitError.ExitCode()
 		}
 		return 1

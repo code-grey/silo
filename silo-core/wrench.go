@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/charmbracelet/x/term"
 )
 
 // WrenchStatus represents the outcome of a single host-readiness diagnostic check.
@@ -73,14 +76,28 @@ func readTrimmedFile(path string) (string, error) {
 	return strings.TrimSpace(string(data)), nil
 }
 
-// probeUserNamespace attempts a real 1ms CLONE_NEWUSER + UID/GID mapping spawn on /proc/self/exe.
-// This verifies with the live kernel whether sysctl and AppArmor allow rootless execution for this exact binary.
+// probeUserNamespace executes a real full-stack rootless container boot probe:
+// CLONE_NEWUTS | CLONE_NEWPID | CLONE_NEWNS | CLONE_NEWUSER + Sethostname + OverlayFS + ProcFS.
+// Using only CLONE_NEWUSER would give false positives under Ubuntu 24.04 AppArmor confinement.
 func probeUserNamespace(exePath string) error {
-	cmd := exec.Command(exePath, "__probe-userns")
+	probeTmp, err := os.MkdirTemp("", "silo-probe-*")
+	if err != nil {
+		return fmt.Errorf("failed to create probe dir: %w", err)
+	}
+	defer os.RemoveAll(probeTmp)
+
+	for _, sub := range []string{"lower", "upper", "work", "merged"} {
+		if err := os.MkdirAll(filepath.Join(probeTmp, sub), 0755); err != nil {
+			return fmt.Errorf("failed to prepare probe subdir %s: %w", sub, err)
+		}
+	}
+
+	cmd := exec.Command(exePath, "__probe-userns", probeTmp)
+	var stderr bytes.Buffer
 	cmd.Stdout = io.Discard
-	cmd.Stderr = io.Discard
+	cmd.Stderr = &stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Cloneflags: syscall.CLONE_NEWUSER,
+		Cloneflags: syscall.CLONE_NEWUTS | syscall.CLONE_NEWPID | syscall.CLONE_NEWNS | syscall.CLONE_NEWUSER,
 		UidMappings: []syscall.SysProcIDMap{
 			{ContainerID: 0, HostID: os.Getuid(), Size: 1},
 		},
@@ -89,7 +106,45 @@ func probeUserNamespace(exePath string) error {
 		},
 		GidMappingsEnableSetgroups: false,
 	}
-	return cmd.Run()
+	if err := cmd.Run(); err != nil {
+		errMsg := strings.TrimSpace(stderr.String())
+		if errMsg != "" {
+			return fmt.Errorf("%w (%s)", err, errMsg)
+		}
+		return err
+	}
+	return nil
+}
+
+// runRootlessProbe executes inside the probed child namespaces to verify mount/UTS capabilities.
+func runRootlessProbe(probeDir string) int {
+	if err := syscall.Mount("", "/", "", syscall.MS_PRIVATE|syscall.MS_REC, ""); err != nil {
+		fmt.Fprintf(os.Stderr, "MS_PRIVATE failed: %v\n", err)
+		return 1
+	}
+	if err := syscall.Sethostname([]byte("silo-probe")); err != nil {
+		fmt.Fprintf(os.Stderr, "sethostname failed: %v\n", err)
+		return 1
+	}
+
+	lower := filepath.Join(probeDir, "lower")
+	upper := filepath.Join(probeDir, "upper")
+	work := filepath.Join(probeDir, "work")
+	merged := filepath.Join(probeDir, "merged")
+
+	opts := fmt.Sprintf("lowerdir=%s,upperdir=%s,workdir=%s", lower, upper, work)
+	if err := syscall.Mount("overlay", merged, "overlay", 0, opts); err != nil {
+		fmt.Fprintf(os.Stderr, "overlayfs mount failed: %v\n", err)
+		return 1
+	}
+
+	procDir := filepath.Join(merged, "proc")
+	_ = os.MkdirAll(procDir, 0755)
+	if err := syscall.Mount("proc", procDir, "proc", syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, ""); err != nil {
+		fmt.Fprintf(os.Stderr, "procfs mount failed: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
 // parseKernelVersion extracts major and minor version numbers from /proc/sys/kernel/osrelease.
@@ -119,21 +174,51 @@ func detectAppArmorABI() string {
 	return ""
 }
 
-// buildAppArmorProfile renders a least-privilege AppArmor profile scoped to exePath.
-func buildAppArmorProfile(exePath string) string {
+// mergeAppArmorExePaths preserves previously registered silo binary paths from an existing profile
+// alongside newExe so fixing a second binary path does not break the first.
+func mergeAppArmorExePaths(existingContent, newExe string) []string {
+	seen := make(map[string]bool)
+	var paths []string
+	for _, rawLine := range strings.Split(existingContent, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if !strings.HasPrefix(line, "profile ") {
+			continue
+		}
+		firstQ := strings.IndexByte(line, '"')
+		lastQ := strings.LastIndexByte(line, '"')
+		if firstQ >= 0 && lastQ > firstQ {
+			if p, err := strconv.Unquote(line[firstQ : lastQ+1]); err == nil && p != "" && !seen[p] {
+				seen[p] = true
+				paths = append(paths, p)
+			}
+		}
+	}
+	if newExe != "" && !seen[newExe] {
+		paths = append(paths, newExe)
+	}
+	return paths
+}
+
+// buildAppArmorProfile renders a least-privilege AppArmor profile covering all registered silo paths.
+func buildAppArmorProfile(exePaths []string) string {
 	var lines []string
 	lines = append(lines, "# Silo rootless container runtime userns profile")
 	if abi := detectAppArmorABI(); abi != "" {
 		lines = append(lines, abi)
 	}
-	lines = append(lines,
-		"include <tunables/global>",
-		"",
-		fmt.Sprintf("profile silo %q flags=(unconfined) {", exePath),
-		"  userns,",
-		"}",
-		"",
-	)
+	lines = append(lines, "include <tunables/global>", "")
+	for i, exePath := range exePaths {
+		name := "silo"
+		if i > 0 {
+			name = fmt.Sprintf("silo-%d", i)
+		}
+		lines = append(lines,
+			fmt.Sprintf("profile %s %q flags=(unconfined) {", name, exePath),
+			"  userns,",
+			"}",
+			"",
+		)
+	}
 	return strings.Join(lines, "\n")
 }
 
@@ -232,20 +317,28 @@ func runWrenchDiagnose() *WrenchReport {
 			report.Checks = append(report.Checks, WrenchCheck{
 				Name:   "UserNS Probe",
 				Status: StatusPass,
-				Detail: fmt.Sprintf("CLONE_NEWUSER succeeded for %s (attr: %s)", exePath, aaLabel),
+				Detail: fmt.Sprintf("full rootless namespace+mount probe succeeded for %s (attr: %s)", exePath, aaLabel),
 			})
 			if aaActive {
-				report.Checks = append(report.Checks, WrenchCheck{
-					Name:   "AppArmor Policy",
-					Status: StatusPass,
-					Detail: "apparmor_restrict_unprivileged_userns = 1, profile allows silo",
-				})
+				if aaLabel != "unconfined" && aaLabel != "unavailable" {
+					report.Checks = append(report.Checks, WrenchCheck{
+						Name:   "AppArmor Policy",
+						Status: StatusPass,
+						Detail: fmt.Sprintf("apparmor_restrict_unprivileged_userns = 1, active profile: %s", aaLabel),
+					})
+				} else {
+					report.Checks = append(report.Checks, WrenchCheck{
+						Name:   "AppArmor Policy",
+						Status: StatusPass,
+						Detail: fmt.Sprintf("apparmor_restrict_unprivileged_userns = 1, kernel permitted full probe (attr: %s)", aaLabel),
+					})
+				}
 			}
 		} else {
 			report.Checks = append(report.Checks, WrenchCheck{
 				Name:   "UserNS Probe",
 				Status: StatusFail,
-				Detail: fmt.Sprintf("CLONE_NEWUSER blocked for %s: %v", exePath, probeErr),
+				Detail: fmt.Sprintf("rootless probe blocked for %s: %v", exePath, probeErr),
 				Hint:   "Run 'silo wrench fix' to configure rootless permissions automatically.",
 			})
 
@@ -343,6 +436,45 @@ func checkCgroupReadiness(report *WrenchReport) {
 		return
 	}
 
+	// Verify systemd-run --user --scope actually works when in session-*.scope
+	if selfCg, err := readTrimmedFile("/proc/self/cgroup"); err == nil &&
+		strings.Contains(selfCg, "session-") && strings.Contains(selfCg, ".scope") {
+		if out, err := exec.Command("systemd-run", "--user", "--scope", "--quiet", "--", "true").CombinedOutput(); err != nil {
+			report.Checks = append(report.Checks, WrenchCheck{
+				Name:   "Cgroups v2",
+				Status: StatusFail,
+				Detail: fmt.Sprintf("systemd-run --user --scope failed (%v: %s)", err, strings.TrimSpace(string(out))),
+				Hint:   "Ensure systemd user D-Bus session is running (or run from a login session).",
+			})
+			return
+		}
+	}
+
+	// Verify real cgroup write capability (mkdir + memory.max + pids.max + rmdir) inside user slice
+	ensureSubtreeControllers()
+	probeCg := filepath.Join(userSlice, fmt.Sprintf("silo-wrench-probe-%d", os.Getpid()))
+	if err := os.MkdirAll(probeCg, 0755); err != nil {
+		report.Checks = append(report.Checks, WrenchCheck{
+			Name:   "Cgroups v2",
+			Status: StatusFail,
+			Detail: fmt.Sprintf("cannot create cgroup under %s: %v", userSlice, err),
+			Hint:   "Check Delegate=yes permissions on user@.service slice.",
+		})
+		return
+	}
+	memErr := os.WriteFile(filepath.Join(probeCg, "memory.max"), []byte("52428800"), 0644)
+	pidsErr := os.WriteFile(filepath.Join(probeCg, "pids.max"), []byte("50"), 0644)
+	_ = os.Remove(probeCg)
+	if memErr != nil || pidsErr != nil {
+		report.Checks = append(report.Checks, WrenchCheck{
+			Name:   "Cgroups v2",
+			Status: StatusFail,
+			Detail: fmt.Sprintf("cannot write cgroup limits (memErr=%v, pidsErr=%v)", memErr, pidsErr),
+			Hint:   "Enable +memory +pids in /etc/systemd/system/user@.service.d/delegate.conf",
+		})
+		return
+	}
+
 	report.Checks = append(report.Checks, WrenchCheck{
 		Name:   "Cgroups v2",
 		Status: StatusPass,
@@ -416,12 +548,7 @@ func printWrenchReport(w io.Writer, report *WrenchReport) {
 
 // isInteractiveTTY reports whether stdin and stderr are attached to a live terminal.
 func isInteractiveTTY() bool {
-	inInfo, err1 := os.Stdin.Stat()
-	errInfo, err2 := os.Stderr.Stat()
-	if err1 != nil || err2 != nil {
-		return false
-	}
-	return (inInfo.Mode()&os.ModeCharDevice) != 0 && (errInfo.Mode()&os.ModeCharDevice) != 0
+	return term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stderr.Fd())
 }
 
 // promptConfirm asks the user a yes/no question on an interactive terminal.
@@ -462,12 +589,17 @@ func applyWrenchFixes(report *WrenchReport, autoYes bool) error {
 	}
 
 	if report.NeedsAppArmor {
-		profile := buildAppArmorProfile(report.ExePath)
+		var existing string
+		if raw, err := os.ReadFile("/etc/apparmor.d/silo"); err == nil {
+			existing = string(raw)
+		}
+		exePaths := mergeAppArmorExePaths(existing, report.ExePath)
+		profile := buildAppArmorProfile(exePaths)
 		scriptSteps = append(scriptSteps,
 			fmt.Sprintf("cat <<'EOF' > /etc/apparmor.d/silo\n%sEOF", profile),
 			"apparmor_parser -r /etc/apparmor.d/silo",
 		)
-		summary = append(summary, fmt.Sprintf("Install AppArmor userns profile at /etc/apparmor.d/silo for %s", report.ExePath))
+		summary = append(summary, fmt.Sprintf("Update AppArmor userns profile at /etc/apparmor.d/silo for %s (%d path(s))", report.ExePath, len(exePaths)))
 	}
 
 	if len(report.NeedsDirOwnership) > 0 {

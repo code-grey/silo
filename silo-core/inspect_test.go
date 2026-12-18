@@ -152,4 +152,22 @@ func TestInspectPayloadAllLanguages(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("Bare interpreter fast-paths and source guards", func(t *testing.T) {
+		if r := InspectPayload("python3"); r.RecommendedImage != "python" {
+			t.Errorf("InspectPayload(python3) = %q, want python", r.RecommendedImage)
+		}
+
+		goSrc := filepath.Join(tempDir, "main_noext")
+		_ = os.WriteFile(goSrc, []byte("package main\nimport \"fmt\"\nfunc main() { fmt.Println(\"hi\") }\n"), 0644)
+		if r := InspectPayload(goSrc); r.RecommendedImage == "python" {
+			t.Errorf("Go source without extension was misclassified as Python")
+		}
+
+		fishScript := filepath.Join(tempDir, "fish_script")
+		_ = os.WriteFile(fishScript, []byte("#!/usr/bin/env fish\necho hello\n"), 0755)
+		if r := InspectPayload(fishScript); r.Interpreter == "sh" {
+			t.Errorf("fish shebang falsely matched POSIX sh")
+		}
+	})
 }

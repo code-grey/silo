@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-	"time"
 )
 
 // OverlayFS holds the directory topology for a single ephemeral container instance
@@ -21,9 +20,16 @@ type OverlayFS struct {
 
 // PrepareOverlay creates the ephemeral upper, work, and merged directories on the host
 func PrepareOverlay(baseRootfs string) (*OverlayFS, error) {
-	// Unique instance ID prevents collisions between parallel containers
-	instanceID := fmt.Sprintf("inst-%d", time.Now().UnixNano()%100000000)
-	instanceDir := filepath.Join(GetRuntimeDir(), "instances", instanceID)
+	instancesBase := filepath.Join(GetRuntimeDir(), "instances")
+	if err := os.MkdirAll(instancesBase, 0755); err != nil {
+		return nil, fmt.Errorf("failed to create instances base directory %s: %w", instancesBase, err)
+	}
+
+	// Unique atomic directory prevents collisions between parallel containers
+	instanceDir, err := os.MkdirTemp(instancesBase, "inst-*")
+	if err != nil {
+		return nil, fmt.Errorf("failed to create unique overlay instance directory: %w", err)
+	}
 
 	upperDir := filepath.Join(instanceDir, "upper")
 	workDir := filepath.Join(instanceDir, "work")

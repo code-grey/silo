@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ type CgroupConfig struct {
 	MemoryLimitBytes string
 	PIDsLimit        string
 	CPUs             float64
+	LogPath          string
 }
 
 // resolveCgroupConfig fills unset RunConfig resource fields with safe runtime defaults.
@@ -69,10 +71,28 @@ type CrashReport struct {
 	CPUUsageUsec     int64   `json:"cpu_usage_usec,omitempty"`
 	CPUThrottledNr   int64   `json:"cpu_throttled_nr,omitempty"`
 	CPUThrottledUsec int64   `json:"cpu_throttled_usec,omitempty"`
+	LogPath          string  `json:"log_path,omitempty"`
 }
 
-// GetRuntimeDir returns a user-isolated path for ephemeral instances and crash dumps
+// GetRuntimeDir returns a private user-isolated directory for ephemeral instances, state, logs, and crashes.
+// Prefers SILO_RUNTIME_DIR, then $XDG_RUNTIME_DIR/silo (mode 0700), falling back to /tmp/silo-<uid>.
 func GetRuntimeDir() string {
+	if dir := os.Getenv("SILO_RUNTIME_DIR"); dir != "" {
+		return dir
+	}
+	if os.Geteuid() != 0 {
+		if xdg := os.Getenv("XDG_RUNTIME_DIR"); xdg != "" {
+			return filepath.Join(xdg, "silo")
+		}
+	} else if sudoUser := os.Getenv("SUDO_USER"); sudoUser != "" {
+		if u, err := user.Lookup(sudoUser); err == nil {
+			runDir := fmt.Sprintf("/run/user/%s", u.Uid)
+			if st, err := os.Stat(runDir); err == nil && st.IsDir() {
+				return filepath.Join(runDir, "silo")
+			}
+			return fmt.Sprintf("/tmp/silo-%s", u.Uid)
+		}
+	}
 	return fmt.Sprintf("/tmp/silo-%d", os.Getuid())
 }
 
@@ -101,10 +121,13 @@ func ensureSubtreeControllers() {
 	if err != nil {
 		return
 	}
-	content := string(data)
+	present := make(map[string]bool)
+	for _, field := range strings.Fields(string(data)) {
+		present[field] = true
+	}
 	var toEnable []string
 	for _, ctrl := range []string{"cpu", "memory", "pids"} {
-		if !strings.Contains(content, ctrl) {
+		if !present[ctrl] {
 			toEnable = append(toEnable, "+"+ctrl)
 		}
 	}
@@ -126,9 +149,13 @@ func setupCgroup(pid int, limits CgroupConfig) (func(), error) {
 	cleanup := func() {
 		// Kill all remaining processes in the cgroup (Linux 5.14+)
 		_ = os.WriteFile(filepath.Join(cgroupDir, "cgroup.kill"), []byte("1"), 0644)
-		// Small breather to let kernel reap
-		time.Sleep(10 * time.Millisecond)
-		_ = os.Remove(cgroupDir)
+		for _, delay := range []time.Duration{2, 5, 10, 25, 50} {
+			time.Sleep(delay * time.Millisecond)
+			err := os.Remove(cgroupDir)
+			if err == nil || os.IsNotExist(err) {
+				return
+			}
+		}
 	}
 
 	// 2. Set memory limit (default 50 MB or custom -m/--memory)
@@ -137,8 +164,9 @@ func setupCgroup(pid int, limits CgroupConfig) (func(), error) {
 		return nil, fmt.Errorf("failed to set memory.max: %w", err)
 	}
 
-	// Disable swap escape (memory.swap.max = 0)
+	// Disable swap escape and kill the whole cgroup together on OOM
 	_ = os.WriteFile(filepath.Join(cgroupDir, "memory.swap.max"), []byte("0"), 0644)
+	_ = os.WriteFile(filepath.Join(cgroupDir, "memory.oom.group"), []byte("1"), 0644)
 
 	// 3. Set pids limit with a temporary initialization floor (>= 32) so Go child runtime
 	// threads can finish pivot_root before applyFinalPIDsLimit clamps to exact limits.PIDsLimit.
@@ -181,9 +209,16 @@ func applyFinalPIDsLimit(pid int, limits CgroupConfig) error {
 
 // saveCrashReport persists the structured post-mortem JSON to the user's runtime crash directory
 func saveCrashReport(report CrashReport) {
+	if filePath, err := writeCrashReport(report); err == nil {
+		Thought("CrashDump", "Saved structured crash report to %s", filePath)
+	}
+}
+
+// writeCrashReport is saveCrashReport without the trace line, for use inside the TUI.
+func writeCrashReport(report CrashReport) (string, error) {
 	crashesDir := filepath.Join(GetRuntimeDir(), "crashes")
 	if err := os.MkdirAll(crashesDir, 0755); err != nil {
-		return
+		return "", err
 	}
 
 	fileName := fmt.Sprintf("crash-%d-%d.json", time.Now().Unix(), report.ContainerPID)
@@ -191,12 +226,10 @@ func saveCrashReport(report CrashReport) {
 
 	data, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
-		return
+		return "", err
 	}
 
-	if err := os.WriteFile(filePath, data, 0644); err == nil {
-		Thought("CrashDump", "Saved structured crash report to %s", filePath)
-	}
+	return filePath, os.WriteFile(filePath, data, 0644)
 }
 
 // readKeyValueFile parses whitespace-delimited `key value` files such as memory.events, pids.events, and cpu.stat.
@@ -275,6 +308,7 @@ func reportTimeout(pid int, timeout time.Duration, limits CgroupConfig) {
 		CPUUsageUsec:     usageUsec,
 		CPUThrottledNr:   nrThrottled,
 		CPUThrottledUsec: throttledUsec,
+		LogPath:          limits.LogPath,
 	})
 }
 
@@ -317,6 +351,7 @@ func inspectCgroup(pid int, limits CgroupConfig) bool {
 			CPUUsageUsec:     usageUsec,
 			CPUThrottledNr:   nrThrottled,
 			CPUThrottledUsec: throttledUsec,
+			LogPath:          limits.LogPath,
 		})
 		return true
 	}
@@ -343,6 +378,7 @@ func inspectCgroup(pid int, limits CgroupConfig) bool {
 			CPUUsageUsec:     usageUsec,
 			CPUThrottledNr:   nrThrottled,
 			CPUThrottledUsec: throttledUsec,
+			LogPath:          limits.LogPath,
 		})
 		return true
 	}

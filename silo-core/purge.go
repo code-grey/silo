@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -18,15 +19,17 @@ type PurgeFlags struct {
 	Force     bool
 }
 
-// removeAllSafe robustly deletes a directory tree, ensuring write permissions on read-only files/directories first.
+// removeAllSafe robustly deletes a directory tree, ensuring write permissions on read-only
+// non-symlink files/directories first while never following symlinks onto host targets.
 func removeAllSafe(path string) error {
-	_ = filepath.Walk(path, func(p string, info os.FileInfo, err error) error {
-		if err == nil {
-			if info.IsDir() {
-				_ = os.Chmod(p, 0700)
-			} else {
-				_ = os.Chmod(p, 0600)
-			}
+	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() {
+			_ = os.Chmod(p, 0700)
+		} else {
+			_ = os.Chmod(p, 0600)
 		}
 		return nil
 	})
@@ -40,9 +43,9 @@ func fixSudoOwnership(path string) {
 		if u, err := user.Lookup(sudoUser); err == nil {
 			uid, _ := strconv.Atoi(u.Uid)
 			gid, _ := strconv.Atoi(u.Gid)
-			_ = os.Chown(path, uid, gid)
+			_ = os.Lchown(path, uid, gid)
 			if parent := filepath.Dir(path); parent != "" && parent != "/" {
-				_ = os.Chown(parent, uid, gid)
+				_ = os.Lchown(parent, uid, gid)
 			}
 		}
 	}
@@ -123,10 +126,41 @@ func listImages() {
 	fmt.Printf("Total cached images: %d (%s)\n", count, formatBytes(totalSize))
 }
 
+// purgeInactiveDirEntries removes all child entries in dir except those in skipPaths, returning total bytes reclaimed.
+func purgeInactiveDirEntries(dir string, skipPaths map[string]bool) (int64, int, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, 0, nil
+		}
+		return 0, 0, err
+	}
+	var reclaimed int64
+	var skipped int
+	var firstErr error
+	for _, entry := range entries {
+		fullPath := filepath.Clean(filepath.Join(dir, entry.Name()))
+		if skipPaths[fullPath] {
+			skipped++
+			continue
+		}
+		sz, _ := getDirSize(fullPath)
+		if err := removeAllSafe(fullPath); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		reclaimed += sz
+	}
+	return reclaimed, skipped, firstErr
+}
+
 // purge cleans cached images, ephemeral instance layers, and crash dumps
 func purge(flags PurgeFlags) int {
 	fmt.Println("[silo:purge] 🧹 Reclaiming storage and cleaning artifacts...")
 	var totalReclaimed int64
+	exitCode := 0
 
 	// 1. Purge Images if requested
 	if flags.All || flags.Images {
@@ -139,6 +173,7 @@ func purge(flags PurgeFlags) int {
 				totalReclaimed += size
 			} else {
 				fmt.Printf("⚠️ Failed to purge image cache %s: %v\n", imagesDir, err)
+				exitCode = 1
 			}
 		} else {
 			fixSudoOwnership(imagesDir)
@@ -146,20 +181,65 @@ func purge(flags PurgeFlags) int {
 		}
 	}
 
-	// 2. Purge Abandoned Instances
+	// 2. Purge Abandoned Instances, State & Logs (skipping live containers unless --force)
 	if flags.All || flags.Instances {
+		activeInstances := make(map[string]bool)
+		activeLogs := make(map[string]bool)
+		activeStates := make(map[string]bool)
+		if !flags.Force {
+			for _, snap := range collectLiveContainers() {
+				if snap.State.InstanceDir != "" {
+					activeInstances[filepath.Clean(snap.State.InstanceDir)] = true
+				}
+				if snap.State.LogPath != "" {
+					activeLogs[filepath.Clean(snap.State.LogPath)] = true
+				}
+				activeStates[filepath.Clean(filepath.Join(GetStateDir(), fmt.Sprintf("state-%d.json", snap.State.PID)))] = true
+			}
+		}
+
 		instancesDir := filepath.Join(GetRuntimeDir(), "instances")
-		if size, err := getDirSize(instancesDir); err == nil && size > 0 {
-			if err := removeAllSafe(instancesDir); err == nil {
-				_ = os.MkdirAll(instancesDir, 0755)
-				fixSudoOwnership(instancesDir)
-				fmt.Printf("✓ Purged ephemeral instance layers [%s]\n", formatBytes(size))
+		reclaimedInst, skippedInst, err := purgeInactiveDirEntries(instancesDir, activeInstances)
+		if err != nil {
+			fmt.Printf("⚠️ Failed to purge instances: %v\n", err)
+			exitCode = 1
+		} else if reclaimedInst > 0 {
+			fmt.Printf("✓ Purged ephemeral instance layers [%s]\n", formatBytes(reclaimedInst))
+			totalReclaimed += reclaimedInst
+		} else if skippedInst == 0 {
+			fmt.Println("• No abandoned instance layers found.")
+		}
+		if skippedInst > 0 {
+			fmt.Printf("• Skipped %d active container instance(s) (pass --force to override).\n", skippedInst)
+		}
+
+		if _, _, err := purgeInactiveDirEntries(GetStateDir(), activeStates); err != nil {
+			fmt.Printf("⚠️ Failed to purge state manifests: %v\n", err)
+			exitCode = 1
+		}
+
+		reclaimedLogs, skippedLogs, err := purgeInactiveDirEntries(GetLogsDir(), activeLogs)
+		if err != nil {
+			fmt.Printf("⚠️ Failed to purge container logs: %v\n", err)
+			exitCode = 1
+		} else if reclaimedLogs > 0 {
+			fmt.Printf("✓ Purged captured container logs [%s]\n", formatBytes(reclaimedLogs))
+			totalReclaimed += reclaimedLogs
+		}
+		if skippedLogs > 0 {
+			fmt.Printf("• Skipped %d active container log file(s).\n", skippedLogs)
+		}
+
+		// Clean legacy test rootfs only during full or instance cleanup
+		legacy := "/tmp/silo-container"
+		if size, err := getDirSize(legacy); err == nil && size > 0 {
+			if err := removeAllSafe(legacy); err == nil {
+				fmt.Printf("✓ Cleaned legacy test rootfs [%s]\n", formatBytes(size))
 				totalReclaimed += size
 			} else {
-				fmt.Printf("⚠️ Failed to purge instances: %v\n", err)
+				fmt.Printf("⚠️ Failed to clean legacy test rootfs: %v\n", err)
+				exitCode = 1
 			}
-		} else {
-			fmt.Println("• No abandoned instance layers found.")
 		}
 	}
 
@@ -174,20 +254,13 @@ func purge(flags PurgeFlags) int {
 				totalReclaimed += size
 			} else {
 				fmt.Printf("⚠️ Failed to purge crashes: %v\n", err)
+				exitCode = 1
 			}
 		} else {
 			fmt.Println("• No crash reports found.")
 		}
 	}
 
-	// 4. Clean legacy test rootfs if present
-	legacy := "/tmp/silo-container"
-	if size, err := getDirSize(legacy); err == nil && size > 0 {
-		_ = removeAllSafe(legacy)
-		fmt.Printf("✓ Cleaned legacy test rootfs [%s]\n", formatBytes(size))
-		totalReclaimed += size
-	}
-
 	fmt.Printf("\nTotal disk space reclaimed: %s\n", formatBytes(totalReclaimed))
-	return 0
+	return exitCode
 }

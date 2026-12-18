@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"syscall"
 )
 
 const Version = "v0.4.2"
@@ -18,6 +19,7 @@ func usage(exitCode int) {
 	fmt.Println()
 	fmt.Println("Commands:")
 	fmt.Println("  run [flags] <payload> [args...]   Run a command, binary, or script inside an isolated container")
+	fmt.Println("  mon                               Launch the live interactive TUI container & cgroups monitor")
 	fmt.Println("  images                            List all locally cached and synthesized container images")
 	fmt.Println("  purge [flags]                     Reclaim disk space by cleaning cached images and stale layers")
 	fmt.Println("  wrench [check|fix] [-y]           Diagnose and repair rootless kernel/AppArmor/cgroup prerequisites")
@@ -32,23 +34,30 @@ func usage(exitCode int) {
 	fmt.Println("      --pids <count>                Set maximum process ceiling (default 50)")
 	fmt.Println("  -t, --timeout <duration>          Enforce wall-clock execution timeout (e.g. 2s, 500ms)")
 	fmt.Println("      --cpus <quota>                Cap CPU bandwidth in cores via cpu.max (e.g. 0.5, 1.5)")
+	fmt.Println("  -e, --env <KEY[=VAL]>             Explicitly pass an environment variable into the container")
+	fmt.Println("      --net                         Share host network namespace (isolated by default)")
+	fmt.Println("      --init                        Run minimal PID 1 reaper/signal-forwarder inside container")
+	fmt.Println("      --no-seccomp                  Disable default seccomp-bpf syscall filter")
+	fmt.Println("      --allow-root                  Allow running containers as host root (disables userns isolation)")
 	fmt.Println()
 	fmt.Println("Flags for 'purge':")
 	fmt.Println("  --all                             Purge images, instances, and crash dumps (default)")
 	fmt.Println("  --images                          Purge only cached container images")
 	fmt.Println("  --instances                       Purge only abandoned ephemeral instance layers")
 	fmt.Println("  --crashes                         Purge only crash post-mortem reports")
+	fmt.Println("  -f, --force                       Force removal even when containers appear active")
 	os.Exit(exitCode)
 }
 
 func printVersion() {
 	fmt.Printf("Silo Container Runtime %s (%s/%s)\n", Version, runtime.GOOS, runtime.GOARCH)
 	fmt.Println("Storage Engine: Ephemeral OverlayFS (kernel)")
-	fmt.Println("Isolation: Namespaces (PID, Mount, UTS, User/Rootless) + Cgroups v2")
+	fmt.Println("Isolation: Namespaces (PID, Mount, UTS, IPC, Net, Cgroup, User) + Cgroups v2 + Seccomp")
 }
 
 // ensureUserScope ensures rootless containers run within the user's delegated systemd slice,
 // allowing full Cgroups v2 control without requiring root or sudo.
+// Uses syscall.Exec into systemd-run so no wrapper parent intercepts or drops signals.
 func ensureUserScope() {
 	if os.Geteuid() == 0 || os.Getenv("SILO_IN_USER_SCOPE") != "" {
 		return
@@ -62,19 +71,17 @@ func ensureUserScope() {
 
 	// If running inside a terminal session scope (session-*.scope), migrate into user@<uid>.service
 	if strings.Contains(cgroup, "session-") && strings.Contains(cgroup, ".scope") {
-		if _, err := exec.LookPath("systemd-run"); err == nil {
-			os.Setenv("SILO_IN_USER_SCOPE", "1")
-			cmd := exec.Command("systemd-run", append([]string{"--user", "--scope", "--quiet", "--", os.Args[0]}, os.Args[1:]...)...)
-			cmd.Stdin = os.Stdin
-			cmd.Stdout = os.Stdout
-			cmd.Stderr = os.Stderr
-			if err := cmd.Run(); err != nil {
-				if exitErr, ok := err.(*exec.ExitError); ok {
-					os.Exit(exitErr.ExitCode())
-				}
+		if systemdRun, err := exec.LookPath("systemd-run"); err == nil {
+			exePath, err := os.Readlink("/proc/self/exe")
+			if err != nil || exePath == "" {
+				exePath = os.Args[0]
+			}
+			argv := append([]string{systemdRun, "--user", "--scope", "--quiet", "--", exePath}, os.Args[1:]...)
+			env := append(os.Environ(), "SILO_IN_USER_SCOPE=1")
+			if err := syscall.Exec(systemdRun, argv, env); err != nil {
+				fmt.Fprintf(os.Stderr, "Silo Error: Failed to re-exec inside systemd user scope: %v\n", err)
 				os.Exit(1)
 			}
-			os.Exit(0)
 		}
 	}
 }
@@ -95,13 +102,16 @@ func main() {
 		ensureUserScope()
 		cfg, err := parseRunConfig(args)
 		if err != nil {
-			fmt.Printf("Silo Error: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Silo Error: %v\n", err)
 			os.Exit(1)
 		}
 		os.Exit(run(cfg))
 
 	case "images", "image", "list":
 		listImages()
+
+	case "mon", "top":
+		os.Exit(runMon(args))
 
 	case "purge", "prune", "clean":
 		flags := PurgeFlags{All: true}
@@ -120,7 +130,7 @@ func main() {
 				case "-f", "--force":
 					flags.Force = true
 				default:
-					fmt.Printf("Unknown purge flag: %s\n", arg)
+					fmt.Fprintf(os.Stderr, "Unknown purge flag: %s\n", arg)
 					os.Exit(1)
 				}
 			}
@@ -134,6 +144,9 @@ func main() {
 		os.Exit(runWrench(args))
 
 	case "__probe-userns":
+		if len(args) == 1 {
+			os.Exit(runRootlessProbe(args[0]))
+		}
 		os.Exit(0)
 
 	case "__synth":
@@ -142,8 +155,21 @@ func main() {
 		}
 		os.Exit(runSynthChild(args[0], args[1]))
 
-	case "version", "-v", "--version":
+	case "version", "--version":
 		printVersion()
+
+	case "-v":
+		if len(args) == 0 {
+			printVersion()
+		} else {
+			cfg, err := parseRunConfig(os.Args[1:])
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Silo Error: %v\n", err)
+				os.Exit(1)
+			}
+			ensureUserScope()
+			os.Exit(run(cfg))
+		}
 
 	case "help", "-h", "--help":
 		usage(0)
@@ -155,9 +181,12 @@ func main() {
 		// If user typed: `silo ./app.py` or `silo /bin/sh` without `run`, allow running directly
 		if strings.HasPrefix(cmd, "-") || strings.Contains(cmd, "/") || strings.Contains(cmd, ".") {
 			cfg, err := parseRunConfig(os.Args[1:])
-			if err == nil {
-				os.Exit(run(cfg))
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Silo Error: %v\n", err)
+				os.Exit(1)
 			}
+			ensureUserScope()
+			os.Exit(run(cfg))
 		}
 		usage(1)
 	}

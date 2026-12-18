@@ -4,7 +4,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -113,7 +116,14 @@ func mountVolumes(mergedDir, volumeSpec string) error {
 			mode = "ro"
 		}
 
-		targetPath := filepath.Join(mergedDir, containerPath)
+		cleanTarget := strings.TrimLeft(filepath.Clean("/"+containerPath), "/")
+		targetPath := filepath.Join(mergedDir, cleanTarget)
+		if !isWithinDir(mergedDir, targetPath) {
+			return fmt.Errorf("volume mount target escapes rootfs: %s", containerPath)
+		}
+		if err := ensureSafeArchiveAncestors(mergedDir, targetPath); err != nil {
+			return fmt.Errorf("unsafe volume mount target %s: %w", containerPath, err)
+		}
 		if err := os.MkdirAll(targetPath, 0755); err != nil {
 			return fmt.Errorf("failed to create volume mount point %s: %w", targetPath, err)
 		}
@@ -123,10 +133,12 @@ func mountVolumes(mergedDir, volumeSpec string) error {
 			return fmt.Errorf("failed to bind mount %s to %s: %w", hostPath, targetPath, err)
 		}
 
-		// Step 2: If read-only, execute the Linux two-step remount dance
+		// Step 2: If read-only, enforce recursive MOUNT_ATTR_RDONLY via mount_setattr (fallback to REMOUNT)
 		if mode == "ro" {
-			if err := syscall.Mount("", targetPath, "", syscall.MS_BIND|syscall.MS_REMOUNT|syscall.MS_RDONLY|syscall.MS_REC|syscall.MS_NOSUID|syscall.MS_NODEV, ""); err != nil {
-				return fmt.Errorf("failed to remount %s read-only: %w", targetPath, err)
+			if err := mountSetattrReadOnlyRecursive(targetPath); err != nil {
+				if remountErr := syscall.Mount("", targetPath, "", syscall.MS_BIND|syscall.MS_REMOUNT|syscall.MS_RDONLY|syscall.MS_REC|syscall.MS_NOSUID|syscall.MS_NODEV, ""); remountErr != nil {
+					return fmt.Errorf("failed to remount %s read-only: %w", targetPath, remountErr)
+				}
 			}
 			Thought("Mount", "Bound host '%s' ➔ container '%s' [read-only]", hostPath, containerPath)
 		} else {
@@ -144,36 +156,39 @@ func child() {
 
 	Thought("UTSNamespace", "Setting isolated container hostname to 'silo-container'.")
 	if err := syscall.Sethostname([]byte("silo-container")); err != nil {
-		fmt.Printf("Setting hostname failed: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Warning: setting hostname failed: %v\n", err)
 	}
 
 	mergedDir := os.Getenv("SILO_MERGED")
-	if mergedDir != "" {
-		overlay := &OverlayFS{
-			InstanceDir: os.Getenv("SILO_INSTANCE"),
-			LowerDir:    os.Getenv("SILO_LOWER"),
-			UpperDir:    os.Getenv("SILO_UPPER"),
-			WorkDir:     os.Getenv("SILO_WORK"),
-			MergedDir:   mergedDir,
-		}
-		Thought("OverlayFS", "Stacking lowerdir (read-only) + upperdir (ephemeral) onto %s", overlay.MergedDir)
-		if err := overlay.Mount(); err != nil {
-			panic(fmt.Sprintf("OverlayFS mount failed: %v", err))
-		}
-	} else {
-		mergedDir = "/tmp/silo-container/rootfs"
+	if mergedDir == "" {
+		fmt.Fprintln(os.Stderr, "Silo Child Error: SILO_MERGED not set")
+		os.Exit(1)
+	}
+	overlay := &OverlayFS{
+		InstanceDir: os.Getenv("SILO_INSTANCE"),
+		LowerDir:    os.Getenv("SILO_LOWER"),
+		UpperDir:    os.Getenv("SILO_UPPER"),
+		WorkDir:     os.Getenv("SILO_WORK"),
+		MergedDir:   mergedDir,
+	}
+	Thought("OverlayFS", "Stacking lowerdir (read-only) + upperdir (ephemeral) onto %s", overlay.MergedDir)
+	if err := overlay.Mount(); err != nil {
+		fmt.Fprintf(os.Stderr, "Silo Child Error: OverlayFS mount failed: %v\n", err)
+		os.Exit(1)
 	}
 
 	// Mount any requested host volumes into mergedDir before pivot_root
 	if volSpec := os.Getenv("SILO_VOLUMES"); volSpec != "" {
 		if err := mountVolumes(mergedDir, volSpec); err != nil {
-			panic(fmt.Sprintf("Volume mount failed: %v", err))
+			fmt.Fprintf(os.Stderr, "Silo Child Error: Volume mount failed: %v\n", err)
+			os.Exit(1)
 		}
 	}
 
 	// Setup /dev virtual filesystem with safe device nodes & /dev/shm before pivot_root
 	if err := setupDev(mergedDir); err != nil {
-		panic(fmt.Sprintf("setup /dev failed: %v", err))
+		fmt.Fprintf(os.Stderr, "Silo Child Error: setup /dev failed: %v\n", err)
+		os.Exit(1)
 	}
 
 	// Setup /proc filesystem inside rootfs before pivot_root
@@ -181,19 +196,27 @@ func child() {
 	_ = os.MkdirAll(procDir, 0755)
 	Thought("ProcFS", "Mounting fresh /proc virtual filesystem inside rootfs before pivot_root...")
 	if err := syscall.Mount("proc", procDir, "proc", syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, ""); err != nil {
-		panic(fmt.Sprintf("mount proc failed: %v", err))
+		fmt.Fprintf(os.Stderr, "Silo Child Error: mount proc failed: %v\n", err)
+		os.Exit(1)
+	}
+	maskProcSensitivePaths(mergedDir)
+	mountSysFS(mergedDir)
+	if os.Getenv("SILO_NET") == "1" {
+		setupContainerDNS(mergedDir)
 	}
 
 	Thought("pivot_root", "Swapping container root to %s and detaching old root.", mergedDir)
 	if err := pivotRoot(mergedDir); err != nil {
-		panic(fmt.Sprintf("PivotRoot failed: %v (Ensure target rootfs exists at %s)", err, mergedDir))
+		fmt.Fprintf(os.Stderr, "Silo Child Error: PivotRoot failed: %v (Ensure target rootfs exists at %s)\n", err, mergedDir)
+		os.Exit(1)
 	}
 
 	// Switch to requested working directory if provided
 	if workdir := os.Getenv("SILO_WORKDIR"); workdir != "" {
 		Thought("Workdir", "Switching working directory to '%s'", workdir)
 		if err := syscall.Chdir(workdir); err != nil {
-			fmt.Printf("Warning: failed to chdir to %s: %v\n", workdir, err)
+			fmt.Fprintf(os.Stderr, "Silo Error: failed to enter working directory %q: %v\n", workdir, err)
+			os.Exit(1)
 		}
 	}
 
@@ -211,21 +234,152 @@ func child() {
 		os.Exit(1)
 	}
 
-	// Handshake with host supervisor so final pids.max clamps right before execve collapses Go threads to 1.
+	noSeccomp := os.Getenv("SILO_NO_SECCOMP") == "1"
+	useInit := os.Getenv("SILO_INIT") == "1"
+	payloadEnv := extractPayloadEnv()
+
+	// Handshake with host supervisor so final pids.max clamps right before lockdown & execve.
 	if os.Getenv("SILO_SYNC") == "1" {
 		readyFD := os.NewFile(3, "silo-ready")
 		goFD := os.NewFile(4, "silo-go")
 		_, _ = readyFD.Write([]byte{1})
 		_ = readyFD.Close()
 		buf := make([]byte, 1)
-		_, _ = goFD.Read(buf)
+		n, err := goFD.Read(buf)
 		_ = goFD.Close()
+		if err != nil || n != 1 || buf[0] != 1 {
+			fmt.Fprintln(os.Stderr, "Silo Child Error: Host aborted pre-exec cgroup handshake; refusing unguarded exec")
+			os.Exit(1)
+		}
 		_ = os.Unsetenv("SILO_SYNC")
 	}
 
-	Thought("Exec", "Invoking syscall.Exec(%s) — Go runtime replaced, payload is PID 1!", path)
-	if err := syscall.Exec(path, os.Args[2:], os.Environ()); err != nil {
-		fmt.Printf("Error running syscall.Exec - %s\n", err)
+	// Unshare cgroup namespace AFTER host moved this PID into silo-<pid> so /proc/self/cgroup virtualizes cleanly.
+	_ = syscall.Unshare(cloneNewCgroup)
+
+	// Drop capabilities, set PR_SET_NO_NEW_PRIVS, and install seccomp-bpf filter.
+	if err := applySandboxLockdown(noSeccomp); err != nil {
+		fmt.Fprintf(os.Stderr, "Silo Child Error: sandbox lockdown failed: %v\n", err)
 		os.Exit(1)
 	}
+
+	if useInit {
+		Thought("Exec", "Starting container PID 1 reaper and spawning '%s' as child PID...", path)
+		os.Exit(runContainerInit(path, os.Args[2:], payloadEnv))
+	}
+
+	Thought("Exec", "Invoking syscall.Exec(%s) — Go runtime replaced, payload is PID 1!", path)
+	if err := syscall.Exec(path, os.Args[2:], payloadEnv); err != nil {
+		fmt.Fprintf(os.Stderr, "Error running syscall.Exec - %s\n", err)
+		os.Exit(1)
+	}
+}
+
+// extractPayloadEnv constructs a sanitized container environment without host secrets or SILO_* internal vars.
+func extractPayloadEnv() []string {
+	envMap := map[string]string{
+		"PATH":           "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+		"HOME":           "/root",
+		"TERM":           "xterm-256color",
+		"LANG":           "C.UTF-8",
+		"SILO_CONTAINER": "1",
+	}
+
+	type passEntry struct {
+		idx int
+		k   string
+		v   string
+	}
+	var extras []passEntry
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(entry, "SILO_PASS_ENV_") {
+			continue
+		}
+		rest := strings.TrimPrefix(entry, "SILO_PASS_ENV_")
+		idxStr, kv, ok := strings.Cut(rest, "=")
+		if !ok {
+			continue
+		}
+		idx, err := strconv.Atoi(idxStr)
+		if err != nil {
+			continue
+		}
+		k, v, hasEq := strings.Cut(kv, "=")
+		if hasEq && k != "" {
+			extras = append(extras, passEntry{idx: idx, k: k, v: v})
+		}
+	}
+	sort.Slice(extras, func(i, j int) bool { return extras[i].idx < extras[j].idx })
+	for _, e := range extras {
+		envMap[e.k] = e.v
+	}
+
+	keys := make([]string, 0, len(envMap))
+	for k := range envMap {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+envMap[k])
+	}
+	return out
+}
+
+// runContainerInit runs as container PID 1 to forward signals and reap orphaned zombies cleanly.
+func runContainerInit(path string, args []string, env []string) int {
+	cmd := exec.Command(path, args[1:]...)
+	cmd.Path = path
+	cmd.Args = args
+	cmd.Env = env
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	if err := cmd.Start(); err != nil {
+		fmt.Fprintf(os.Stderr, "Silo Init Error: failed to start %s: %v\n", path, err)
+		return 1
+	}
+
+	childPID := cmd.Process.Pid
+	sigChan := make(chan os.Signal, 8)
+	signal.Notify(sigChan, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT)
+	defer signal.Stop(sigChan)
+
+	stopFwd := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case sig := <-sigChan:
+				if sysSig, ok := sig.(syscall.Signal); ok {
+					_ = syscall.Kill(childPID, sysSig)
+				}
+			case <-stopFwd:
+				return
+			}
+		}
+	}()
+
+	exitCode := 0
+	for {
+		var ws syscall.WaitStatus
+		wpid, err := syscall.Wait4(-1, &ws, 0, nil)
+		if err == syscall.EINTR {
+			continue
+		}
+		if err != nil {
+			break
+		}
+		if wpid == childPID {
+			if ws.Signaled() {
+				exitCode = 128 + int(ws.Signal())
+			} else {
+				exitCode = ws.ExitStatus()
+			}
+			break
+		}
+	}
+	close(stopFwd)
+	return exitCode
 }

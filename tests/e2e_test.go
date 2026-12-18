@@ -38,10 +38,18 @@ func siloBinaryPath(t *testing.T) string {
 
 // runSilo executes the compiled silo binary with given arguments and captures stdout/stderr
 func runSilo(t *testing.T, cwd string, args ...string) (string, string, int) {
+	return runSiloWithEnv(t, cwd, nil, args...)
+}
+
+// runSiloWithEnv executes silo with additional environment variables injected.
+func runSiloWithEnv(t *testing.T, cwd string, extraEnv []string, args ...string) (string, string, int) {
 	binary := siloBinaryPath(t)
 	cmd := exec.Command(binary, args...)
 	if cwd != "" {
 		cmd.Dir = cwd
+	}
+	if len(extraEnv) > 0 {
+		cmd.Env = append(os.Environ(), extraEnv...)
 	}
 
 	var stdout, stderr bytes.Buffer
@@ -114,14 +122,15 @@ func TestE2E_Namespaces(t *testing.T) {
 
 func TestE2E_Cgroups(t *testing.T) {
 	t.Run("Memory_Limit_OOM_Kill_And_Crash_Dump", func(t *testing.T) {
-		crashDir := fmt.Sprintf("/tmp/silo-%d/crashes", os.Getuid())
-		_ = os.RemoveAll(crashDir)
+		rtDir := t.TempDir()
+		crashDir := filepath.Join(rtDir, "crashes")
+		env := []string{"SILO_RUNTIME_DIR=" + rtDir}
 
 		tempDir := t.TempDir()
 		oomScript := filepath.Join(tempDir, "oom.py")
 		_ = os.WriteFile(oomScript, []byte("x = bytearray(70 * 1024 * 1024)\n"), 0755)
 
-		_, _, code := runSilo(t, "", "run", oomScript)
+		_, _, code := runSiloWithEnv(t, "", env, "run", oomScript)
 		if code == 0 {
 			t.Errorf("Expected OOM failure, but container exited with code 0")
 		}
@@ -159,11 +168,12 @@ func TestE2E_Cgroups(t *testing.T) {
 	})
 
 	t.Run("PID_Ceiling_Enforcement", func(t *testing.T) {
-		crashDir := fmt.Sprintf("/tmp/silo-%d/crashes", os.Getuid())
-		_ = os.RemoveAll(crashDir)
+		rtDir := t.TempDir()
+		crashDir := filepath.Join(rtDir, "crashes")
+		env := []string{"SILO_RUNTIME_DIR=" + rtDir}
 
 		// Spawn 60 concurrent background sleeps to breach default pids.max = 50
-		_, _, code := runSilo(t, "", "run", "--image", "alpine", "/bin/sh", "-c", "i=0; while [ $i -lt 60 ]; do sleep 1 & i=$((i+1)); done; exit 1")
+		_, _, code := runSiloWithEnv(t, "", env, "run", "--image", "alpine", "/bin/sh", "-c", "i=0; while [ $i -lt 60 ]; do sleep 5 & i=$((i+1)); done; exit 1")
 		if code == 0 {
 			t.Errorf("Expected fork loop to trigger failure, but exited with 0")
 		}
@@ -290,6 +300,25 @@ with open("output.txt", "w") as f:
 			t.Errorf("Expected 'Read-only file system' error, got stdout: '%s', stderr: '%s'", stdout, stderr)
 		}
 	})
+
+	t.Run("Host_Script_With_Separate_Volume_And_Unknown_Image_Error", func(t *testing.T) {
+		dataDir := t.TempDir()
+		_ = os.WriteFile(filepath.Join(dataDir, "msg.txt"), []byte("DATA_VISIBLE"), 0644)
+
+		scriptDir := t.TempDir()
+		script := filepath.Join(scriptDir, "build.sh")
+		_ = os.WriteFile(script, []byte("echo SCRIPT_OK:$(cat /data/msg.txt)\n"), 0755)
+
+		stdout, stderr, code := runSilo(t, "", "run", "-v", dataDir+":/data:ro", script)
+		if code != 0 || !strings.Contains(stdout, "SCRIPT_OK:DATA_VISIBLE") {
+			t.Fatalf("Host script with separate -v mount failed (code=%d): stdout=%s stderr=%s", code, stdout, stderr)
+		}
+
+		_, badStderr, badCode := runSilo(t, "", "run", "--image", "pyhton", "/bin/sh")
+		if badCode == 0 || !strings.Contains(badStderr, "unknown image") {
+			t.Errorf("Expected explicit unknown image error, got code=%d stderr=%s", badCode, badStderr)
+		}
+	})
 }
 
 // =========================================================================
@@ -366,6 +395,46 @@ func TestE2E_CLI_Commands(t *testing.T) {
 			t.Errorf("Expected explicit --image hint in stderr, got: %s", hintStderr)
 		}
 	})
+
+	t.Run("Mon_Help_And_NonTTY_Guard", func(t *testing.T) {
+		stdout, stderr, code := runSilo(t, "", "mon", "--help")
+		if code != 0 || !strings.Contains(stdout, "Usage: silo mon") {
+			t.Fatalf("silo mon --help failed (code %d): stdout=%s stderr=%s", code, stdout, stderr)
+		}
+
+		// Without a TTY, silo mon must exit immediately with a clear error instead of hanging
+		_, nonTTYStderr, nonTTYCode := runSilo(t, "", "mon")
+		if nonTTYCode == 0 || !strings.Contains(nonTTYStderr, "requires an interactive terminal") {
+			t.Errorf("Expected silo mon non-TTY guard failure, got code=%d stderr=%s", nonTTYCode, nonTTYStderr)
+		}
+	})
+
+	t.Run("Wrench_Detects_Unprofiled_Binary", func(t *testing.T) {
+		if data, err := os.ReadFile("/proc/sys/kernel/apparmor_restrict_unprivileged_userns"); err != nil || strings.TrimSpace(string(data)) != "1" {
+			t.Skip("Host does not restrict unprivileged userns via AppArmor")
+		}
+
+		// Copy silo binary to a temporary path outside /etc/apparmor.d/silo and ensure wrench catches it
+		srcBytes, err := os.ReadFile(siloBinaryPath(t))
+		if err != nil {
+			t.Fatalf("Failed reading silo binary: %v", err)
+		}
+		unprofiled := filepath.Join(t.TempDir(), "silo-unprofiled")
+		if err := os.WriteFile(unprofiled, srcBytes, 0755); err != nil {
+			t.Fatalf("Failed writing unprofiled binary: %v", err)
+		}
+
+		cmd := exec.Command(unprofiled, "wrench", "check")
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &out
+		if err := cmd.Run(); err == nil {
+			t.Fatalf("Expected unprofiled binary wrench check to FAIL, but it exited 0!\nOutput:\n%s", out.String())
+		}
+		if !strings.Contains(out.String(), "AppArmor Policy") || !strings.Contains(out.String(), "[✗]") {
+			t.Errorf("Expected [✗] failure for AppArmor Policy in wrench output, got:\n%s", out.String())
+		}
+	})
 }
 
 // =========================================================================
@@ -374,15 +443,16 @@ func TestE2E_CLI_Commands(t *testing.T) {
 
 func TestE2E_ResourceFlags(t *testing.T) {
 	t.Run("Custom_Memory_Limit_Enforcement", func(t *testing.T) {
-		crashDir := fmt.Sprintf("/tmp/silo-%d/crashes", os.Getuid())
-		_ = os.RemoveAll(crashDir)
+		rtDir := t.TempDir()
+		crashDir := filepath.Join(rtDir, "crashes")
+		env := []string{"SILO_RUNTIME_DIR=" + rtDir}
 
 		tempDir := t.TempDir()
 		allocScript := filepath.Join(tempDir, "alloc35m.py")
 		_ = os.WriteFile(allocScript, []byte("x = bytearray(35 * 1024 * 1024)\nprint('ALLOC_OK')\n"), 0755)
 
 		// Under 20m limit, 35MB allocation must be OOM-killed with memory_limit_bytes = 20971520
-		_, stderr, code := runSilo(t, "", "run", "-m", "20m", allocScript)
+		_, stderr, code := runSiloWithEnv(t, "", env, "run", "-m", "20m", allocScript)
 		if code == 0 {
 			t.Fatalf("Expected -m 20m OOM kill for 35MB allocation, but exited 0. Stderr: %s", stderr)
 		}
@@ -414,10 +484,11 @@ func TestE2E_ResourceFlags(t *testing.T) {
 	})
 
 	t.Run("Timeout_TLE_Enforcement_And_Crash_Dump", func(t *testing.T) {
-		crashDir := fmt.Sprintf("/tmp/silo-%d/crashes", os.Getuid())
-		_ = os.RemoveAll(crashDir)
+		rtDir := t.TempDir()
+		crashDir := filepath.Join(rtDir, "crashes")
+		env := []string{"SILO_RUNTIME_DIR=" + rtDir}
 
-		stdout, stderr, code := runSilo(t, "", "run", "--image", "alpine", "-t", "500ms", "/bin/sh", "-c", "while true; do :; done")
+		stdout, stderr, code := runSiloWithEnv(t, "", env, "run", "--image", "alpine", "-t", "500ms", "/bin/sh", "-c", "while true; do :; done")
 		if code != 124 {
 			t.Fatalf("Expected exit code 124 on timeout, got %d. Stdout: %s\nStderr: %s", code, stdout, stderr)
 		}
@@ -440,10 +511,11 @@ func TestE2E_ResourceFlags(t *testing.T) {
 	})
 
 	t.Run("Custom_PID_Limit_Enforcement", func(t *testing.T) {
-		crashDir := fmt.Sprintf("/tmp/silo-%d/crashes", os.Getuid())
-		_ = os.RemoveAll(crashDir)
+		rtDir := t.TempDir()
+		crashDir := filepath.Join(rtDir, "crashes")
+		env := []string{"SILO_RUNTIME_DIR=" + rtDir}
 
-		_, stderr, code := runSilo(t, "", "run", "--image", "alpine", "--pids", "4", "/bin/sh", "-c", "i=0; while [ $i -lt 10 ]; do sleep 0.5 & i=$((i+1)); done; wait")
+		_, stderr, code := runSiloWithEnv(t, "", env, "run", "--image", "alpine", "--pids", "4", "/bin/sh", "-c", "i=0; while [ $i -lt 10 ]; do sleep 0.5 & i=$((i+1)); done; wait")
 		if code == 0 {
 			t.Fatalf("Expected fork bomb under --pids 4 to fail, exited 0. Stderr: %s", stderr)
 		}
@@ -477,6 +549,84 @@ func TestE2E_ResourceFlags(t *testing.T) {
 		}
 		if !strings.Contains(stderr, "CPU telemetry") {
 			t.Errorf("Expected CPU telemetry in stderr, got: %s", stderr)
+		}
+	})
+}
+
+// =========================================================================
+// TEST SUITE 8: Sandbox Hardening (Net, IPC, Clean Env, Caps, Seccomp, Init)
+// =========================================================================
+
+func TestE2E_SandboxHardening(t *testing.T) {
+	t.Run("Network_IPC_Cgroup_NS_And_Clean_Env", func(t *testing.T) {
+		hostNetNS, _ := os.Readlink("/proc/self/ns/net")
+		hostIPCNS, _ := os.Readlink("/proc/self/ns/ipc")
+
+		env := []string{"HOST_SECRET_TOKEN=super_secret_should_not_leak"}
+		cmdStr := "echo NET=$(readlink /proc/self/ns/net); echo IPC=$(readlink /proc/self/ns/ipc); echo CGROUP=$(cat /proc/self/cgroup); echo TCPLINES=$(wc -l < /proc/net/tcp); env"
+		stdout, stderr, code := runSiloWithEnv(t, "", env, "run", "--image", "alpine", "-e", "EXPLICIT_VAR=allowed_ok", "/bin/sh", "-c", cmdStr)
+		if code != 0 {
+			t.Fatalf("Sandbox inspection failed (code %d): %s", code, stderr)
+		}
+		if hostNetNS != "" && strings.Contains(stdout, "NET="+hostNetNS) {
+			t.Errorf("Container shared host network namespace %s!", hostNetNS)
+		}
+		if hostIPCNS != "" && strings.Contains(stdout, "IPC="+hostIPCNS) {
+			t.Errorf("Container shared host IPC namespace %s!", hostIPCNS)
+		}
+		if !strings.Contains(stdout, "TCPLINES=1") {
+			t.Errorf("Expected isolated empty /proc/net/tcp (header line only), got:\n%s", stdout)
+		}
+		if strings.Contains(stdout, "HOST_SECRET_TOKEN") || strings.Contains(stdout, "SILO_INSTANCE=") {
+			t.Errorf("Host or internal SILO_* env leaked into container:\n%s", stdout)
+		}
+		if !strings.Contains(stdout, "EXPLICIT_VAR=allowed_ok") {
+			t.Errorf("Explicit -e var missing from container env:\n%s", stdout)
+		}
+	})
+
+	t.Run("Capabilities_Dropped_NoNewPrivs_And_Seccomp_Enforced", func(t *testing.T) {
+		cmdStr := "grep -E '^(CapEff|CapBnd|NoNewPrivs|Seccomp):' /proc/self/status; mount -t tmpfs none /tmp 2>&1 || echo MOUNT_BLOCKED; unshare -m true 2>&1 || echo UNSHARE_BLOCKED"
+		stdout, stderr, code := runSilo(t, "", "run", "--image", "alpine", "/bin/sh", "-c", cmdStr)
+		if code != 0 {
+			t.Fatalf("Lockdown verification failed (code %d): stdout=%s stderr=%s", code, stdout, stderr)
+		}
+		for _, expected := range []string{
+			"CapEff:\t0000000000000000",
+			"CapBnd:\t0000000000000000",
+			"NoNewPrivs:\t1",
+			"Seccomp:\t2",
+			"MOUNT_BLOCKED",
+			"UNSHARE_BLOCKED",
+		} {
+			if !strings.Contains(stdout, expected) {
+				t.Errorf("Expected %q in container status output, got:\n%s", expected, stdout)
+			}
+		}
+		if !strings.Contains(stdout, "Operation not permitted") && !strings.Contains(stdout, "permission denied") {
+			t.Errorf("Expected mount/unshare inside seccomp sandbox to fail with EPERM, got:\n%s", stdout)
+		}
+	})
+
+	t.Run("Init_Mode_Signal_Forwarding_And_Exit_Status", func(t *testing.T) {
+		stdout, stderr, code := runSilo(t, "", "run", "--image", "alpine", "--init", "/bin/sh", "-c", "kill -TERM $$; echo SURVIVED")
+		if code != 143 {
+			t.Errorf("Expected --init signal termination exit code 143 (128+15), got %d (stdout=%q stderr=%q)", code, stdout, stderr)
+		}
+		if strings.Contains(stdout, "SURVIVED") {
+			t.Errorf("Process survived SIGTERM under --init mode!")
+		}
+	})
+
+	t.Run("SysFS_Mounted_RO_And_Net_DNS_OptIn", func(t *testing.T) {
+		stdout, stderr, code := runSilo(t, "", "run", "--image", "alpine", "/bin/sh", "-c", "ls /sys >/dev/null && grep -E ' /sys ' /proc/mounts")
+		if code != 0 || !strings.Contains(stdout, "sysfs ro,") {
+			t.Errorf("Expected read-only /sys sysfs mount inside isolated container (code=%d): stdout=%s stderr=%s", code, stdout, stderr)
+		}
+
+		netOut, netErr, netCode := runSilo(t, "", "run", "--net", "--image", "alpine", "/bin/sh", "-c", "test -s /etc/resolv.conf && echo DNS_OK")
+		if netCode != 0 || !strings.Contains(netOut, "DNS_OK") {
+			t.Errorf("Expected --net to mount non-empty /etc/resolv.conf (code=%d): stdout=%s stderr=%s", netCode, netOut, netErr)
 		}
 	})
 }

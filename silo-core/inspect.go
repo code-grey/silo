@@ -41,8 +41,8 @@ func InspectPayload(hostPath string) InspectionResult {
 		Reason:           "Defaulting to lightweight Alpine base",
 	}
 
-	// Standard POSIX container shells exist natively inside every container rootfs.
-	// Route directly to ultra-compact Alpine (~3.3MB) rather than inspecting host dash/glibc.
+	// Standard POSIX shells & well-known container runtime commands exist inside their respective images.
+	// Route bare runtime invocations directly rather than failing os.Stat on the host.
 	switch hostPath {
 	case "/bin/sh", "sh", "/bin/ash", "ash":
 		return InspectionResult{
@@ -51,6 +51,54 @@ func InspectPayload(hostPath string) InspectionResult {
 			Runner:           nil,
 			Interpreter:      "/bin/sh",
 			Reason:           "Standard POSIX container shell (native to lightweight Alpine ~3.3MB)",
+		}
+	case "/bin/bash", "bash":
+		return InspectionResult{
+			Type:             PayloadUnknown,
+			RecommendedImage: "debian",
+			Runner:           nil,
+			Interpreter:      "/bin/bash",
+			Reason:           "GNU Bash shell (requires Debian base)",
+		}
+	case "python3", "python":
+		return InspectionResult{
+			Type:             PayloadScript,
+			RecommendedImage: "python",
+			Runner:           nil,
+			Interpreter:      "python3",
+			Reason:           "Explicit Python interpreter command",
+		}
+	case "node", "nodejs":
+		return InspectionResult{
+			Type:             PayloadScript,
+			RecommendedImage: "node",
+			Runner:           nil,
+			Interpreter:      "node",
+			Reason:           "Explicit Node.js runtime command",
+		}
+	case "ruby":
+		return InspectionResult{
+			Type:             PayloadScript,
+			RecommendedImage: "ruby",
+			Runner:           nil,
+			Interpreter:      "ruby",
+			Reason:           "Explicit Ruby interpreter command",
+		}
+	case "perl":
+		return InspectionResult{
+			Type:             PayloadScript,
+			RecommendedImage: "perl",
+			Runner:           nil,
+			Interpreter:      "perl",
+			Reason:           "Explicit Perl interpreter command",
+		}
+	case "php":
+		return InspectionResult{
+			Type:             PayloadScript,
+			RecommendedImage: "php",
+			Runner:           nil,
+			Interpreter:      "php",
+			Reason:           "Explicit PHP interpreter command",
 		}
 	}
 
@@ -65,7 +113,7 @@ func InspectPayload(hostPath string) InspectionResult {
 
 		var interp string
 		for _, prog := range elfFile.Progs {
-			if prog.Type == elf.PT_INTERP {
+			if prog.Type == elf.PT_INTERP && prog.Filesz > 0 && prog.Filesz <= 4096 {
 				buf := make([]byte, prog.Filesz)
 				if _, err := prog.ReadAt(buf, 0); err == nil {
 					interp = strings.TrimRight(string(buf), "\x00")
@@ -147,10 +195,23 @@ func InspectPayload(hostPath string) InspectionResult {
 		if firstLineEnd == -1 {
 			firstLineEnd = len(header)
 		}
-		shebang := strings.ToLower(string(header[2:firstLineEnd]))
+		shebang := strings.ToLower(strings.TrimSpace(string(header[2:firstLineEnd])))
+		fields := strings.Fields(shebang)
+		interpBin := ""
+		if len(fields) > 0 {
+			interpBin = filepath.Base(fields[0])
+			if interpBin == "env" && len(fields) > 1 {
+				for _, f := range fields[1:] {
+					if !strings.HasPrefix(f, "-") && !strings.Contains(f, "=") {
+						interpBin = filepath.Base(f)
+						break
+					}
+				}
+			}
+		}
 
 		switch {
-		case strings.Contains(shebang, "python"):
+		case strings.HasPrefix(interpBin, "python"):
 			return InspectionResult{
 				Type:             PayloadScript,
 				RecommendedImage: "python",
@@ -158,7 +219,7 @@ func InspectPayload(hostPath string) InspectionResult {
 				Interpreter:      "python3",
 				Reason:           "Python script detected via shebang",
 			}
-		case strings.Contains(shebang, "node"):
+		case interpBin == "node" || interpBin == "nodejs":
 			return InspectionResult{
 				Type:             PayloadScript,
 				RecommendedImage: "node",
@@ -166,7 +227,7 @@ func InspectPayload(hostPath string) InspectionResult {
 				Interpreter:      "node",
 				Reason:           "Node.js script detected via shebang",
 			}
-		case strings.Contains(shebang, "ruby"):
+		case strings.HasPrefix(interpBin, "ruby"):
 			return InspectionResult{
 				Type:             PayloadScript,
 				RecommendedImage: "ruby",
@@ -174,7 +235,7 @@ func InspectPayload(hostPath string) InspectionResult {
 				Interpreter:      "ruby",
 				Reason:           "Ruby script detected via shebang",
 			}
-		case strings.Contains(shebang, "perl"):
+		case strings.HasPrefix(interpBin, "perl"):
 			return InspectionResult{
 				Type:             PayloadScript,
 				RecommendedImage: "perl",
@@ -182,7 +243,7 @@ func InspectPayload(hostPath string) InspectionResult {
 				Interpreter:      "perl",
 				Reason:           "Perl script detected via shebang",
 			}
-		case strings.Contains(shebang, "php"):
+		case strings.HasPrefix(interpBin, "php"):
 			return InspectionResult{
 				Type:             PayloadScript,
 				RecommendedImage: "php",
@@ -190,7 +251,7 @@ func InspectPayload(hostPath string) InspectionResult {
 				Interpreter:      "php",
 				Reason:           "PHP script detected via shebang",
 			}
-		case strings.Contains(shebang, "bash"):
+		case interpBin == "bash":
 			return InspectionResult{
 				Type:             PayloadScript,
 				RecommendedImage: "debian",
@@ -198,7 +259,7 @@ func InspectPayload(hostPath string) InspectionResult {
 				Interpreter:      "bash",
 				Reason:           "GNU Bash script detected via shebang (requires Debian base)",
 			}
-		case strings.Contains(shebang, "sh"):
+		case interpBin == "sh" || interpBin == "ash" || interpBin == "dash":
 			return InspectionResult{
 				Type:             PayloadScript,
 				RecommendedImage: "alpine",
@@ -267,10 +328,19 @@ func InspectPayload(hostPath string) InspectionResult {
 			Interpreter:      "bash",
 			Reason:           "Bash script detected via extension (.bash)",
 		}
+	case ".go", ".c", ".cc", ".cpp", ".rs", ".java":
+		return defaultResult
 	}
 
 	// 4. Content Heuristics Sniffing (No extension, no shebang)
 	contentStr := string(header)
+	// Avoid misclassifying compiled source files (Go/C/Rust) as Python on keywords like `import `.
+	if strings.Contains(contentStr, "package ") && (strings.Contains(contentStr, "func ") || strings.Contains(contentStr, "import (") || strings.Contains(contentStr, "import \"")) {
+		return defaultResult
+	}
+	if strings.Contains(contentStr, "#include ") || strings.Contains(contentStr, "fn main(") {
+		return defaultResult
+	}
 	if strings.Contains(contentStr, "import ") || strings.Contains(contentStr, "def ") || strings.Contains(contentStr, "print(") {
 		return InspectionResult{
 			Type:             PayloadScript,
