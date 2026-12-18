@@ -399,7 +399,12 @@ func newContainerCmd(childArgs []string, overlay *OverlayFS, cfg *RunConfig, rea
 	return cmd
 }
 
-func run(cfg *RunConfig) int {
+func run(cfg *RunConfig) (code int) {
+	// Record how the run ended, whichever path returns.
+	var pid int
+	var started, interrupted bool
+	defer func() { saveExitEvent(pid, exitReason(code, started, interrupted)) }()
+
 	if os.Geteuid() == 0 && !cfg.AllowRoot {
 		fmt.Fprintln(os.Stderr, "Silo Error: Refusing to run container payload as root (UID 0 disables CLONE_NEWUSER user-namespace isolation).")
 		fmt.Fprintln(os.Stderr, "Run 'silo' without sudo, or pass '--allow-root' if you explicitly intend unisolated root execution.")
@@ -510,6 +515,7 @@ func run(cfg *RunConfig) int {
 	}
 	_ = readyW.Close()
 	_ = goR.Close()
+	pid = cmd.Process.Pid
 	fmt.Fprintf(os.Stderr, "Silo: Container booted successfully (Host PID: %d)\n", cmd.Process.Pid)
 
 	limits := resolveCgroupConfig(cfg)
@@ -600,6 +606,7 @@ func run(cfg *RunConfig) int {
 		reportTimeout(cmd.Process.Pid, cfg.Timeout, limits)
 		return 124
 	case sig := <-sigChan:
+		interrupted = true
 		fmt.Fprintf(os.Stderr, "\nSilo: Intercepted %v during container setup. Terminating PID %d...\n", sig, cmd.Process.Pid)
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
@@ -617,6 +624,7 @@ func run(cfg *RunConfig) int {
 		return 1
 	}
 	_, _ = goW.Write([]byte{1})
+	started = true
 	_ = readyR.Close()
 	_ = goW.Close()
 
@@ -644,6 +652,7 @@ func run(cfg *RunConfig) int {
 		return 124
 
 	case sig := <-sigChan:
+		interrupted = true
 		fmt.Fprintf(os.Stderr, "\nSilo: Intercepted %v. Proxying SIGTERM to container PID %d...\n", sig, cmd.Process.Pid)
 
 		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {

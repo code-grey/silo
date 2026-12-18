@@ -1,0 +1,3166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SILO://SERVE — Container Telemetry Console</title>
+<link rel="icon" type="image/jpeg" href="/logo.jpg">
+<link rel="shortcut icon" href="/favicon.ico">
+<style>
+  :root {
+    --bg: #121417;
+    --bg-bar: #15171b;
+    --bg-card: #191c21;
+    --bg-rail: #14161a;
+    --bg-input: #111317;
+    --bg-pre: #101215;
+    --bg-btn: #21252c;
+    --bg-btn-hover: #292e36;
+    --bg-pop: #1b1f25;
+    --bg-foot: rgba(16, 18, 21, 0.55);
+    --bg-hero: linear-gradient(155deg, #171a1f 0%, #1a1e23 100%);
+    --bg-hero-glow: radial-gradient(110% 85% at 32% 108%, rgba(110, 168, 179, 0.11) 0%, rgba(23, 26, 31, 0) 62%);
+    --bg-hero-frozen: linear-gradient(155deg, #17191d 0%, #191c20 100%);
+    --bg-hero-fail: radial-gradient(100% 85% at 32% 108%, rgba(200, 116, 102, 0.12) 0%, rgba(23, 26, 31, 0) 62%), #191a1e;
+    --line: rgba(255, 255, 255, 0.065);
+    --line-strong: rgba(255, 255, 255, 0.11);
+    --grid-line: rgba(255, 255, 255, 0.035);
+    --chart-stroke: rgba(215, 219, 224, 0.42);
+    --tick-off: rgba(255, 255, 255, 0.08);
+    --text: #d7dbe0;
+    --text-soft: #adb4be;
+    --muted: #828994;
+    --dim: #5d646f;
+    --cyan: #6ea8b3;
+    --cyan-ink: #101417;
+    --cyan-soft: rgba(110, 168, 179, 0.12);
+    --cyan-line: rgba(110, 168, 179, 0.34);
+    --lime: #aab56a;
+    --lime-ink: #121417;
+    --lime-soft: rgba(170, 181, 106, 0.10);
+    --fail: #c87466;
+    --fail-soft: rgba(200, 116, 102, 0.12);
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: "Montserrat", "Circular Std", "Avenir Next", "DM Sans", "Plus Jakarta Sans", "Century Gothic", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --glass-bar: rgba(21, 23, 27, 0.78);
+    --glass-pop: rgba(27, 31, 37, 0.84);
+    --glass-btn: rgba(30, 34, 41, 0.72);
+    --glass-hero: rgba(25, 28, 33, 0.76);
+  }
+
+  :root[data-theme="light"] {
+    --bg: #d6d3cb;
+    --bg-bar: #dddad2;
+    --bg-card: #e2dfd7;
+    --bg-rail: #cfccc4;
+    --bg-input: #dad7cf;
+    --bg-pre: #d3d0c8;
+    --bg-btn: #c9c6be;
+    --bg-btn-hover: #bfbcb3;
+    --bg-pop: #e0ddd5;
+    --glass-bar: rgba(221, 218, 210, 0.78);
+    --glass-pop: rgba(224, 221, 213, 0.86);
+    --glass-btn: rgba(212, 209, 201, 0.76);
+    --glass-hero: rgba(226, 223, 215, 0.78);
+    --bg-foot: rgba(201, 198, 190, 0.72);
+    --bg-hero: linear-gradient(155deg, #e0ddd5 0%, #d9dcd7 100%);
+    --bg-hero-glow: radial-gradient(110% 85% at 32% 108%, rgba(55, 101, 110, 0.10) 0%, rgba(224, 221, 213, 0) 64%);
+    --bg-hero-frozen: linear-gradient(155deg, #dcdaD2 0%, #d4d1c9 100%);
+    --bg-hero-fail: radial-gradient(100% 85% at 32% 108%, rgba(148, 72, 60, 0.10) 0%, rgba(224, 221, 213, 0) 64%), #dedbd4;
+    --line: rgba(34, 37, 42, 0.10);
+    --line-strong: rgba(34, 37, 42, 0.16);
+    --grid-line: rgba(34, 37, 42, 0.065);
+    --chart-stroke: rgba(34, 37, 42, 0.50);
+    --tick-off: rgba(34, 37, 42, 0.12);
+    --text: #22252a;
+    --text-soft: #3a3f47;
+    --muted: #565c65;
+    --dim: #6f757e;
+    --cyan: #366a74;
+    --cyan-ink: #e7e5de;
+    --cyan-soft: rgba(54, 106, 116, 0.13);
+    --cyan-line: rgba(54, 106, 116, 0.36);
+    --lime: #5d6a32;
+    --lime-ink: #e7e5de;
+    --lime-soft: rgba(93, 106, 50, 0.13);
+    --fail: #9a493c;
+    --fail-soft: rgba(154, 73, 60, 0.13);
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+    transition: background 0.18s ease, color 0.18s ease;
+  }
+  :root[data-theme="light"] body {
+    background-color: var(--bg);
+    background-image:
+      linear-gradient(to right, rgba(34, 37, 42, 0.055) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(34, 37, 42, 0.055) 1px, transparent 1px),
+      radial-gradient(rgba(34, 37, 42, 0.09) 1px, transparent 1px);
+    background-size: 28px 28px, 28px 28px, 28px 28px;
+    background-position: -1px -1px, -1px -1px, -1px -1px;
+  }
+
+  /* ── Top Navigation Bar ────────────────────────────────────────── */
+  .topbar {
+    height: 64px;
+    background: var(--bg-bar);
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 24px;
+    position: sticky;
+    top: 0;
+    z-index: 20;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 700;
+    font-size: 22px;
+    letter-spacing: -0.03em;
+    color: var(--text);
+  }
+  .brand-logo {
+    width: 34px;
+    height: 31px;
+    object-fit: cover;
+    border-radius: 5px;
+    display: block;
+  }
+  .brand .sub {
+    font-family: var(--sans);
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--muted);
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    margin-left: -2px;
+    padding-top: 2px;
+  }
+  .nav-tabs {
+    display: flex;
+    align-items: stretch;
+    height: 100%;
+    gap: 4px;
+  }
+  .nav-tab {
+    background: transparent;
+    border: none;
+    color: var(--muted);
+    font-family: var(--sans);
+    font-size: 16.5px;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    padding: 0 22px;
+    cursor: pointer;
+    position: relative;
+    transition: color 0.14s;
+  }
+  .nav-tab:hover { color: var(--text); }
+  .nav-tab.active {
+    color: var(--text);
+    font-weight: 700;
+  }
+  .nav-tab.active::after {
+    content: "";
+    position: absolute;
+    left: 16px; right: 16px; bottom: 0;
+    height: 3px;
+    background: var(--cyan);
+  }
+  .top-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .btn-create {
+    background: var(--cyan);
+    border: none;
+    color: var(--cyan-ink);
+    font-family: var(--sans);
+    font-size: 13.5px;
+    font-weight: 600;
+    letter-spacing: 0;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 15px;
+    border-radius: 5px;
+    transition: opacity 0.14s;
+    margin-right: 4px;
+  }
+  .btn-create:hover { opacity: 0.88; }
+  .auth-btn {
+    width: 34px;
+    height: 34px;
+    border-radius: 5px;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    position: relative;
+    transition: background 0.14s, color 0.14s;
+  }
+  .auth-btn:hover { background: var(--bg-btn); color: var(--text); }
+  .auth-dot {
+    position: absolute;
+    right: 5px;
+    bottom: 5px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--fail);
+    border: 1.5px solid var(--bg-bar);
+  }
+  .auth-dot.live { background: var(--cyan); }
+
+  /* ── Token Popover ─────────────────────────────────────────────── */
+  .token-pop {
+    position: fixed;
+    top: 56px;
+    right: 20px;
+    background: var(--glass-pop);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    padding: 14px;
+    width: 268px;
+    z-index: 50;
+    display: none;
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.24);
+  }
+  .token-pop.open { display: block; }
+  .token-pop label { font-size: 10px; font-weight: 600; letter-spacing: 0.08em; color: var(--muted); display: block; margin-bottom: 6px; font-family: var(--sans); }
+  .token-pop input {
+    width: 100%; background: var(--bg-input); color: var(--text); border: 1px solid var(--line-strong);
+    padding: 7px 9px; font-family: var(--mono); font-size: 12px; border-radius: 2px;
+  }
+  .token-meta { font-family: var(--sans); font-size: 11px; color: var(--dim); margin-top: 8px; }
+
+  /* ── Two-Column Shell ──────────────────────────────────────────── */
+  .shell {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 340px;
+    min-height: calc(100vh - 54px);
+  }
+  @media (max-width: 1060px) {
+    .shell { grid-template-columns: 1fr; }
+    .rail { border-left: none !important; border-top: 1px solid var(--line); }
+  }
+  .main { padding: 24px 26px 32px; }
+  .rail {
+    background: var(--bg-rail);
+    border-left: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+  }
+  .rail-sec {
+    padding: 20px 22px;
+    border-bottom: 1px solid var(--line);
+  }
+  .rail-sec:last-child { border-bottom: none; }
+
+  .sec-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 18px;
+  }
+  .sec-title {
+    font-size: 23px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--text);
+    margin: 0;
+  }
+  .sec-title.sm {
+    font-size: 15px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .icon-btn {
+    background: transparent;
+    border: none;
+    color: var(--muted);
+    cursor: pointer;
+    padding: 4px;
+    display: inline-flex;
+    align-items: center;
+    border-radius: 2px;
+  }
+  .icon-btn:hover { color: var(--text); background: var(--cyan-soft); }
+
+  /* ── Hero Featured Container Card ──────────────────────────────── */
+  /* ── Hero Featured Container Carousel + Squircle Host Card ──────── */
+  .hero-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 224px;
+    gap: 16px;
+    align-items: stretch;
+    margin-bottom: 24px;
+  }
+  @media (max-width: 1180px) {
+    .hero-row { grid-template-columns: 1fr; }
+  }
+  .hero-carousel {
+    position: relative;
+    min-width: 0;
+  }
+  .host-squircle {
+    background: var(--bg-card);
+    border: 1px solid var(--line);
+    border-radius: 22px;
+    padding: 18px 18px 16px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .host-sq-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .host-sq-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .host-sq-metric { display: flex; flex-direction: column; gap: 4px; }
+  .host-sq-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    font-size: 11.5px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .host-sq-row strong { font-size: 13.5px; font-weight: 700; color: var(--text); }
+  .host-sq-bar {
+    height: 5px;
+    width: 100%;
+    background: var(--tick-off);
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .host-sq-bar span { display: block; height: 100%; background: var(--cyan); border-radius: 3px; transition: width 0.25s ease; }
+  .host-sq-foot {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--dim);
+    border-top: 1px solid var(--line);
+    padding-top: 9px;
+    font-variant-numeric: tabular-nums;
+  }
+  .hero-nav-btn {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    border: 1px solid var(--line-strong);
+    background: var(--bg-btn);
+    color: var(--text);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    z-index: 6;
+    transition: background 0.14s, color 0.14s, opacity 0.14s;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+  }
+  .hero-nav-btn:hover { background: var(--bg-btn-hover); color: var(--cyan); }
+  .hero-nav-btn.prev { left: 10px; }
+  .hero-nav-btn.next { right: 10px; }
+  .hero-nav-btn.hidden { opacity: 0; pointer-events: none; }
+  .hero-card {
+    position: relative;
+    border: 1px solid var(--line);
+    background: var(--bg-hero-glow), var(--bg-hero);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .hero-card.warn {
+    --cyan: #bfa35d;
+    --cyan-soft: rgba(191, 163, 93, 0.12);
+    --cyan-line: rgba(191, 163, 93, 0.36);
+    --bg-hero-glow: radial-gradient(110% 85% at 32% 108%, rgba(191, 163, 93, 0.11) 0%, rgba(23, 26, 31, 0) 62%);
+    border-color: var(--cyan-line);
+  }
+  :root[data-theme="light"] .hero-card.warn {
+    --cyan: #866b2c;
+    --cyan-soft: rgba(134, 107, 44, 0.12);
+    --cyan-line: rgba(134, 107, 44, 0.34);
+    --bg-hero-glow: radial-gradient(110% 85% at 32% 108%, rgba(134, 107, 44, 0.09) 0%, rgba(224, 221, 213, 0) 64%);
+  }
+  .hero-card.frozen {
+    --cyan: #7e8691;
+    --cyan-soft: rgba(126, 134, 145, 0.11);
+    --cyan-line: rgba(126, 134, 145, 0.28);
+    border-color: var(--line);
+    background: var(--bg-hero-frozen);
+  }
+  :root[data-theme="light"] .hero-card.frozen {
+    --cyan: #626973;
+    --cyan-soft: rgba(98, 105, 115, 0.11);
+    --cyan-line: rgba(98, 105, 115, 0.30);
+  }
+  .hero-card.crashed {
+    --cyan: var(--fail);
+    --cyan-soft: var(--fail-soft);
+    --cyan-line: color-mix(in srgb, var(--fail) 38%, transparent);
+    border-color: var(--fail-soft);
+    background: var(--bg-hero-fail);
+  }
+  .status-corner {
+    position: absolute;
+    top: 12px;
+    left: 14px;
+    font-family: var(--sans);
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    padding: 3px 9px;
+    border-radius: 4px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    z-index: 2;
+  }
+  .status-corner.running { background: var(--cyan-soft); color: var(--cyan); }
+  .status-corner.warn { background: var(--cyan-soft); color: var(--cyan); }
+  .status-corner.frozen { background: var(--bg-btn); color: var(--muted); }
+  .status-corner.crashed { background: var(--fail-soft); color: var(--fail); }
+
+  .hero-body {
+    display: grid;
+    grid-template-columns: 270px 1fr;
+    min-height: 222px;
+    padding: 0 38px;
+  }
+  @media (max-width: 720px) {
+    .hero-body { grid-template-columns: 1fr; }
+    .hero-visual { height: 180px; }
+  }
+  .hero-visual {
+    position: relative;
+    overflow: hidden;
+  }
+  .hero-visual canvas { width: 100%; height: 100%; display: block; }
+  .orb-legend {
+    position: absolute;
+    left: 12px;
+    bottom: 8px;
+    font-size: 10px;
+    color: var(--dim);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    pointer-events: none;
+    letter-spacing: 0.02em;
+  }
+  .orb-legend i {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    margin-right: 3px;
+    vertical-align: middle;
+  }
+  .hero-info {
+    padding: 26px 26px 18px 8px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .hero-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .hero-name { font-size: 20px; font-weight: 600; color: var(--text); letter-spacing: -0.02em; }
+  .hero-meta-num {
+    font-family: var(--sans);
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--muted);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .hero-kpis {
+    display: flex;
+    align-items: center;
+    gap: 44px;
+    flex-wrap: wrap;
+    margin: 18px 0 12px;
+  }
+  .kpi-block { display: flex; align-items: flex-start; gap: 12px; }
+  .eq-bars {
+    display: flex;
+    flex-direction: column;
+    gap: 2.5px;
+    padding-top: 6px;
+  }
+  .eq-bars span {
+    width: 16px;
+    height: 2px;
+    background: var(--tick-off);
+    display: block;
+  }
+  .eq-bars span.on { background: var(--cyan); }
+  .eq-bars span.on.warn { background: var(--lime); }
+  .eq-bars span.on.err { background: var(--fail); }
+  .kpi-big {
+    font-size: 44px;
+    line-height: 1;
+    font-weight: 500;
+    letter-spacing: -0.03em;
+    font-variant-numeric: tabular-nums;
+  }
+  .kpi-big.cyan { color: var(--cyan); }
+  .kpi-big.soft { color: var(--text-soft); }
+  .kpi-cap {
+    font-size: 12px;
+    font-weight: 500;
+    margin-top: 7px;
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    color: var(--muted);
+  }
+  .kpi-cap .tag { color: var(--cyan); font-weight: 600; }
+  .hero-bottom {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .hero-desc {
+    font-size: 13px;
+    color: var(--muted);
+    line-height: 1.45;
+    max-width: 420px;
+  }
+  .wave-live {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--sans);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--cyan);
+  }
+  .wave-live canvas { width: 84px; height: 24px; display: block; }
+  .hero-foot {
+    border-top: 1px solid var(--cyan-line);
+    border-top-color: color-mix(in srgb, var(--cyan) 22%, transparent);
+    padding: 9px 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--bg-foot);
+  }
+  .hero-card.frozen .hero-foot, .hero-card.crashed .hero-foot {
+    border-top-color: var(--line);
+    background: var(--bg-foot);
+  }
+  .act-btn {
+    background: transparent;
+    border: none;
+    color: var(--cyan);
+    font-family: var(--sans);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 3px 6px;
+    border-radius: 2px;
+  }
+  .act-btn:hover { background: var(--cyan-soft); }
+  .act-btn.muted { color: var(--muted); }
+  .act-btn.muted:hover { color: var(--text); background: var(--cyan-soft); }
+  .act-btn.danger { color: var(--fail); }
+  .act-btn.danger:hover { background: var(--fail-soft); }
+
+  /* ── Secondary Grid Cards ──────────────────────────────────────── */
+  .sub-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    margin-bottom: 26px;
+  }
+  @media (max-width: 720px) { .sub-grid { grid-template-columns: 1fr; } }
+  .mini-card {
+    position: relative;
+    border: 1px solid var(--line);
+    background: var(--bg-card);
+    border-radius: 6px;
+    display: grid;
+    grid-template-columns: 44% 56%;
+    min-height: 152px;
+    overflow: hidden;
+    cursor: pointer;
+    transition: background 0.14s, border-color 0.14s;
+  }
+  .mini-card:hover { background: var(--bg-pop); }
+  .mini-card.selected { border-color: var(--cyan-line); }
+  .mini-vis { position: relative; border-right: 1px solid var(--line); }
+  .mini-vis canvas { width: 100%; height: 100%; display: block; }
+  .mini-right {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .mini-text { padding: 20px 16px 10px; font-size: 13px; color: var(--muted); line-height: 1.45; }
+  .mini-text strong { display: block; color: var(--text); font-weight: 600; font-size: 14.5px; margin-bottom: 4px; }
+  .mini-foot {
+    border-top: 1px solid var(--line);
+    padding: 8px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  /* ── Health Status Table & Grid View ───────────────────────────── */
+  .view-switch {
+    display: inline-flex;
+    background: var(--bg-btn);
+    border-radius: 5px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .view-switch button {
+    background: transparent;
+    border: none;
+    color: var(--muted);
+    font-family: var(--sans);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 3px;
+    cursor: pointer;
+    transition: background 0.14s, color 0.14s;
+  }
+  .view-switch button.active {
+    background: var(--bg-card);
+    color: var(--text);
+  }
+  .health-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    gap: 12px;
+  }
+  .health-tile {
+    background: var(--bg-card);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 14px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    transition: background 0.14s, border-color 0.14s;
+  }
+  .health-tile:hover { background: var(--bg-pop); }
+  .health-tile.selected { border-color: var(--cyan-line); background: var(--cyan-soft); }
+  .health-tile-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .health-tile-stats { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .chart-legend {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--muted);
+    margin: -4px 0 8px;
+  }
+  .chart-legend i {
+    display: inline-block;
+    width: 10px;
+    height: 2px;
+    background: var(--chart-stroke);
+    vertical-align: middle;
+    margin-right: 5px;
+  }
+  .table-wrap { width: 100%; overflow-x: auto; }
+  table.health {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  table.health th {
+    text-align: left;
+    font-family: var(--sans);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--dim);
+    padding: 8px 10px 14px;
+    border-bottom: 1px solid var(--line);
+  }
+  table.health tbody tr { cursor: pointer; transition: background 0.12s; }
+  table.health tbody tr.selected td { background: var(--cyan-soft); }
+  table.health td {
+    padding: 14px 10px;
+    border-bottom: 1px solid var(--line);
+    color: var(--text-soft);
+    vertical-align: middle;
+  }
+  table.health tbody tr:hover td { background: var(--cyan-soft); }
+  .name-cell { display: flex; align-items: center; gap: 10px; color: var(--text); font-weight: 600; }
+  .btn-outline {
+    background: var(--bg-btn);
+    border: none;
+    color: var(--text-soft);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 6px 12px;
+    border-radius: 4px;
+    cursor: pointer;
+    font-family: var(--sans);
+    transition: background 0.14s, color 0.14s;
+  }
+  .btn-outline:hover { background: var(--bg-btn-hover); color: var(--text); }
+  .btn-primary {
+    background: var(--cyan);
+    border: none;
+    color: var(--cyan-ink);
+    font-weight: 600;
+    font-size: 12.5px;
+    padding: 8px 16px;
+    border-radius: 5px;
+    cursor: pointer;
+    font-family: var(--sans);
+    letter-spacing: 0;
+    transition: opacity 0.14s;
+  }
+  .btn-primary:hover { opacity: 0.88; }
+  .btn-primary:disabled { opacity: 0.5; cursor: wait; }
+
+  /* ── Right Rail: Usage Stepped Chart ───────────────────────────── */
+  .chart-box { width: 100%; height: 128px; display: block; }
+  .axis-labels {
+    display: flex;
+    justify-content: space-between;
+    font-family: var(--sans);
+    font-size: 10px;
+    color: var(--dim);
+    margin: 6px 4px 16px;
+  }
+  .axis-labels .cur { color: var(--lime); font-weight: 600; }
+  .rail-kpis {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    border-top: 1px solid var(--line);
+    padding-top: 14px;
+  }
+  .rail-kpi {
+    text-align: center;
+    border-right: 1px solid var(--line);
+  }
+  .rail-kpi:last-child { border-right: none; }
+  .rail-kpi .lbl {
+    font-family: var(--sans);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    color: var(--dim);
+    margin-bottom: 6px;
+  }
+  .rail-kpi .val {
+    font-family: var(--sans);
+    font-size: 19px;
+    font-weight: 700;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+  }
+  .rail-kpi .val.lime { color: var(--lime); }
+
+  /* ── Right Rail: Trace Timeline ────────────────────────────────── */
+  .trace-list { display: flex; flex-direction: column; gap: 4px; }
+  .trace-row {
+    display: grid;
+    grid-template-columns: 44px 1fr;
+    align-items: center;
+    gap: 10px;
+    position: relative;
+    min-height: 36px;
+  }
+  .trace-time {
+    font-family: var(--sans);
+    font-size: 11px;
+    color: var(--dim);
+    font-variant-numeric: tabular-nums;
+  }
+  .trace-row.active .trace-time { color: var(--lime); font-weight: 600; }
+  .trace-row.fail .trace-time { color: var(--fail); font-weight: 600; }
+  .trace-item {
+    border-left: 1px solid var(--line-strong);
+    padding: 7px 10px 7px 14px;
+    font-size: 12px;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .trace-row.active .trace-item {
+    border: 1px solid color-mix(in srgb, var(--lime) 30%, transparent);
+    border-left: 2px solid var(--lime);
+    background: var(--lime-soft);
+    color: var(--lime);
+    border-radius: 2px;
+  }
+  .trace-row.fail .trace-item { color: var(--fail); border-left-color: rgba(224, 90, 66, 0.5); }
+
+  /* ── Right Rail: Memory Snapshot ───────────────────────────────── */
+  .snap-card {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding-top: 4px;
+  }
+  .snap-title {
+    font-family: var(--sans);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+    margin-bottom: 5px;
+  }
+  .snap-desc {
+    font-size: 12px;
+    color: var(--dim);
+    line-height: 1.45;
+    font-variant-numeric: tabular-nums;
+  }
+  .snap-desc strong { color: var(--text-soft); font-weight: 500; }
+
+  /* ── Containers, Runner & Images Views (Enhanced) ──────────────── */
+  .view { display: none; }
+  .view.active { display: block; }
+  .panel {
+    border: 1px solid var(--line);
+    background: var(--bg-card);
+    border-radius: 3px;
+    padding: 18px;
+  }
+
+  /* Live Container Accordion Cards */
+  .ct-card {
+    position: relative;
+    border: 1px solid var(--line);
+    background: var(--bg-card);
+    border-radius: 7px;
+    margin-bottom: 10px;
+    overflow: hidden;
+    transition: border-color 0.14s, background 0.14s;
+  }
+  .ct-card.open { border-color: var(--line-strong); }
+  .ct-card.warn.open { border-color: color-mix(in srgb, var(--lime) 40%, transparent); }
+  .ct-card.critical.open { border-color: color-mix(in srgb, var(--fail) 44%, transparent); }
+  .ct-acc-head {
+    display: grid;
+    grid-template-columns: minmax(170px, 1.3fr) minmax(130px, 1fr) 82px 74px 66px auto 24px;
+    align-items: center;
+    gap: 12px;
+    padding: 13px 16px;
+    cursor: pointer;
+    user-select: none;
+    transition: background 0.12s;
+  }
+  .ct-acc-head:hover { background: var(--cyan-soft); }
+  @media (max-width: 900px) {
+    .ct-acc-head { grid-template-columns: 1fr auto 22px; }
+    .ct-acc-hide { display: none !important; }
+  }
+  .ct-acc-id { display: flex; align-items: center; gap: 9px; min-width: 0; font-weight: 600; color: var(--text); font-size: 13.5px; }
+  .ct-acc-ram { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .ct-acc-bar { height: 4px; width: 100%; background: var(--tick-off); border-radius: 2px; overflow: hidden; }
+  .ct-acc-bar span { display: block; height: 100%; border-radius: 2px; }
+  .ct-acc-num { font-size: 12.5px; font-weight: 500; color: var(--text-soft); font-variant-numeric: tabular-nums; }
+  .ct-acc-chev {
+    width: 22px;
+    height: 22px;
+    display: grid;
+    place-items: center;
+    color: var(--muted);
+    transition: transform 0.18s ease, color 0.14s;
+  }
+  .ct-card.open .ct-acc-chev { transform: rotate(180deg); color: var(--text); }
+  .ct-acc-body {
+    display: none;
+    border-top: 1px solid var(--line);
+    background: var(--bg-pre);
+  }
+  .ct-card.open .ct-acc-body { display: block; }
+  .ct-top {
+    display: grid;
+    grid-template-columns: 148px 1fr;
+    gap: 18px;
+    padding: 18px 20px 14px;
+    align-items: center;
+  }
+  @media (max-width: 720px) { .ct-top { grid-template-columns: 1fr; } }
+  .ct-orb-box {
+    height: 120px;
+    position: relative;
+    background: var(--bg-pre);
+    border-radius: 5px;
+    overflow: hidden;
+  }
+  .ct-orb-box canvas { width: 100%; height: 100%; display: block; }
+  .ct-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+  }
+  .ct-title { font-size: 18px; font-weight: 600; color: var(--text); letter-spacing: -0.02em; }
+  .ct-kpis {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 14px;
+    padding: 12px 0;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 12px;
+  }
+  @media (max-width: 820px) { .ct-kpis { grid-template-columns: repeat(2, 1fr); } }
+  .ct-kpi { padding: 0; }
+  .ct-kpi .k-lbl { font-size: 10px; font-weight: 600; letter-spacing: 0.06em; color: var(--dim); text-transform: uppercase; margin-bottom: 3px; }
+  .ct-kpi .k-val { font-size: 16px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+  .mem-stack {
+    height: 6px;
+    width: 100%;
+    background: var(--tick-off);
+    border-radius: 2px;
+    overflow: hidden;
+    display: flex;
+    margin-bottom: 8px;
+  }
+  .mem-stack span { height: 100%; display: block; transition: width 0.25s ease; }
+  .ct-meta-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    color: var(--muted);
+    margin-bottom: 4px;
+  }
+  .ns-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+  .ns-chip {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    padding: 2px 7px;
+    border-radius: 3px;
+    border: none;
+    color: var(--dim);
+    background: var(--bg-btn);
+  }
+  .ns-chip.on { color: var(--cyan); background: var(--cyan-soft); }
+  .ct-spark-wrap {
+    padding: 4px 22px 18px;
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  .ct-spark {
+    width: 100%;
+    height: 46px;
+    display: block;
+    background: var(--bg-pre);
+    border-radius: 4px;
+  }
+  .ct-log-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    color: var(--dim);
+    text-transform: uppercase;
+    margin-bottom: 4px;
+  }
+
+  /* Runner Enhancements */
+  .preset-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+  }
+  .preset-lbl {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    color: var(--dim);
+    text-transform: uppercase;
+    margin-right: 6px;
+  }
+  .preset-chip {
+    background: var(--bg-btn);
+    border: none;
+    color: var(--text-soft);
+    font-family: var(--sans);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 6px 11px;
+    border-radius: 4px;
+    cursor: pointer;
+    transition: color 0.14s, background 0.14s;
+  }
+  .preset-chip:hover { color: var(--cyan); background: var(--cyan-soft); }
+  .runner-grid {
+    display: grid;
+    grid-template-columns: 1.18fr 0.82fr;
+    gap: 16px;
+  }
+  @media (max-width: 900px) { .runner-grid { grid-template-columns: 1fr; } }
+  .editor-chrome {
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    overflow: hidden;
+    background: var(--bg-pre);
+  }
+  .editor-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--line);
+    background: var(--bg-btn);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-soft);
+  }
+  .editor-bar .dots { display: flex; gap: 6px; align-items: center; }
+  .editor-bar .dots i { width: 8px; height: 8px; border-radius: 50%; background: var(--line-strong); display: block; }
+  .editor-bar .dots i:first-child { background: var(--cyan); }
+  .form-row { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }
+  .field { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 82px; }
+  .field span { font-family: var(--sans); font-size: 10.5px; font-weight: 600; letter-spacing: 0.05em; color: var(--muted); text-transform: uppercase; }
+  .field input, .field select, .code-area {
+    background: var(--bg-input);
+    border: 1px solid var(--line);
+    color: var(--text);
+    font-size: 13px;
+    padding: 8px 11px;
+    border-radius: 5px;
+  }
+  .field input, .field select { font-family: var(--sans); font-weight: 500; }
+  .code-area {
+    font-family: var(--mono);
+    width: 100%;
+    min-height: 295px;
+    resize: vertical;
+    line-height: 1.58;
+    tab-size: 4;
+    border: none;
+    border-radius: 0;
+    padding: 14px 16px;
+    background: var(--bg-pre);
+  }
+  .field input:focus, .field select:focus, .code-area:focus {
+    outline: none;
+    border-color: var(--cyan);
+  }
+  .run-stats {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .out-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 10px; }
+  .out-tab {
+    background: transparent; border: none; color: var(--muted); font-family: var(--sans);
+    font-size: 12px; font-weight: 700; letter-spacing: 0.05em; padding: 6px 12px; cursor: pointer; border-bottom: 2px solid transparent;
+  }
+  .out-tab.active { color: var(--cyan); border-bottom-color: var(--cyan); }
+  pre.console {
+    background: var(--bg-pre);
+    border: 1px solid var(--line);
+    padding: 13px;
+    font-family: var(--mono);
+    font-size: 12.5px;
+    line-height: 1.52;
+    min-height: 220px;
+    max-height: 360px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    margin: 0;
+    color: var(--text-soft);
+    border-radius: 2px;
+  }
+  .run-hist-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 7px 10px;
+    border: 1px solid var(--line);
+    background: var(--bg-pre);
+    border-radius: 2px;
+  }
+
+  /* Images Enhancements */
+  .img-overview {
+    border: 1px solid var(--line);
+    background: var(--bg-card);
+    border-radius: 3px;
+    padding: 16px 18px;
+    margin-bottom: 16px;
+  }
+  .img-disk-bar {
+    height: 10px;
+    width: 100%;
+    background: var(--tick-off);
+    border-radius: 2px;
+    overflow: hidden;
+    display: flex;
+    gap: 2px;
+    margin-top: 10px;
+  }
+  .img-disk-bar span { height: 100%; display: block; transition: width 0.3s ease; }
+  .img-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 15px;
+  }
+  .img-card {
+    border: 1px solid var(--line);
+    background: var(--bg-card);
+    padding: 18px;
+    border-radius: 6px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 12px;
+    transition: background 0.14s, border-color 0.14s;
+  }
+  .img-card:hover { background: var(--bg-pop); }
+  .img-card.cached { border-color: var(--cyan-line); }
+  .img-card-stats {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    padding: 9px 0;
+  }
+  .img-card-stats .lbl { font-size: 9.5px; font-weight: 600; letter-spacing: 0.06em; color: var(--dim); text-transform: uppercase; }
+  .img-card-stats .val { font-size: 12.5px; font-weight: 600; color: var(--text-soft); margin-top: 2px; }
+  .status-dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; background: var(--dim); margin-right: 6px; }
+  .status-dot.on { background: var(--cyan); }
+  .badge {
+    font-family: var(--sans); font-size: 10.5px; font-weight: 600; letter-spacing: 0.04em;
+    padding: 3px 8px; border-radius: 4px; border: none; background: var(--bg-btn); color: var(--muted);
+    display: inline-flex; align-items: center;
+  }
+  .badge.cyan { color: var(--cyan); background: var(--cyan-soft); }
+  .badge.lime { color: var(--lime); background: var(--lime-soft); }
+  .badge.fail { color: var(--fail); background: var(--fail-soft); }
+
+  /* ── Manual Kill Confirmation Modal & Brief Border Flash ───────── */
+  .kill-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(8, 10, 13, 0.56);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 90;
+    padding: 16px;
+  }
+  .kill-backdrop.open { display: flex; }
+  .kill-modal {
+    width: 100%;
+    max-width: 400px;
+    background: var(--bg-pop);
+    border: 1px solid color-mix(in srgb, var(--fail) 42%, var(--line-strong));
+    border-radius: 8px;
+    padding: 20px 22px;
+    box-shadow: 0 22px 48px rgba(0, 0, 0, 0.34);
+  }
+  .kill-modal h3 {
+    margin: 0 0 8px;
+    font-size: 17px;
+    font-weight: 700;
+    color: var(--text);
+    letter-spacing: -0.015em;
+  }
+  .kill-modal p {
+    margin: 0 0 18px;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--muted);
+  }
+  .kill-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+  }
+  .btn-danger-solid {
+    background: var(--fail);
+    border: none;
+    color: #f4f2ee;
+    font-family: var(--sans);
+    font-size: 12.5px;
+    font-weight: 600;
+    padding: 8px 16px;
+    border-radius: 5px;
+    cursor: pointer;
+    transition: opacity 0.14s;
+  }
+  .btn-danger-solid:hover { opacity: 0.88; }
+
+  @keyframes killFlashFrame {
+    0%   { opacity: 0; }
+    18%  { opacity: 1; }
+    38%  { opacity: 0.18; }
+    58%  { opacity: 0.92; }
+    100% { opacity: 0; }
+  }
+  body::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    border: 3px solid var(--fail);
+    box-shadow: inset 0 0 28px color-mix(in srgb, var(--fail) 34%, transparent);
+    opacity: 0;
+    z-index: 100;
+  }
+  body.kill-flash::after {
+    animation: killFlashFrame 0.78s ease-out forwards;
+  }
+  body.kill-flash .topbar,
+  body.kill-flash .hero-card,
+  body.kill-flash .ct-card,
+  body.kill-flash .rail {
+    border-color: var(--fail) !important;
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar" data-brand="SILO://SERVE">
+  <div class="brand">
+    <img src="/logo.jpg" alt="silo logo" class="brand-logo">
+    silo<span class="sub">SERVE</span>
+  </div>
+  <nav class="nav-tabs">
+    <button class="nav-tab active" data-view="overview">Dashboard</button>
+    <button class="nav-tab" data-view="containers">Containers</button>
+    <button class="nav-tab" data-view="runner">Runner</button>
+    <button class="nav-tab" data-view="images">Images</button>
+  </nav>
+  <div class="top-actions">
+    <button class="btn-create" id="quickRunBtn">+ Run Sandbox</button>
+    <button class="auth-btn" id="themeToggle" title="Toggle dark/light theme">
+      <svg id="themeIcon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+      </svg>
+    </button>
+    <button class="auth-btn" id="authToggle" title="Connection &amp; Auth">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+        <rect x="4" y="11" width="16" height="9" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+      </svg>
+      <span class="auth-dot" id="sseDot"></span>
+    </button>
+  </div>
+</header>
+
+<div class="token-pop" id="tokenPop">
+  <label for="token">BEARER TOKEN (IF ENABLED)</label>
+  <input id="token" type="password" placeholder="Optional API token">
+  <div class="token-meta" id="connMeta">SSE: connecting...</div>
+</div>
+
+<div class="shell">
+  <!-- ── LEFT MAIN CANVAS ─────────────────────────────────────── -->
+  <main class="main">
+    <!-- OVERVIEW -->
+    <div class="view active" id="view-overview">
+      <div class="sec-head">
+        <h1 class="sec-title">Active containers</h1>
+        <div style="display:flex;gap:8px">
+          <button class="icon-btn" id="refreshBtn" title="Refresh now">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="hero-row">
+        <div class="hero-carousel">
+          <button class="hero-nav-btn prev hidden" id="heroPrev" title="Previous container (←)" aria-label="Previous container">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+          </button>
+          <div id="heroSlot"></div>
+          <button class="hero-nav-btn next hidden" id="heroNext" title="Next container (→)" aria-label="Next container">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+          </button>
+        </div>
+        <div class="host-squircle" id="hostCard" title="Live host machine memory, load average, and uptime">
+          <div class="host-sq-head">
+            <div class="host-sq-title"><span class="status-dot on" id="hostDot" style="margin:0"></span>Host</div>
+            <span class="badge cyan" id="hostState">OK</span>
+          </div>
+          <div class="host-sq-metric">
+            <div class="host-sq-row"><span>Memory</span><strong id="hostMemPct">—</strong></div>
+            <div class="host-sq-bar"><span id="hostMemBar" style="width:0%"></span></div>
+            <div class="host-sq-row" style="font-size:10.5px;color:var(--dim)"><span id="hostMemSub">Waiting...</span></div>
+          </div>
+          <div class="host-sq-metric">
+            <div class="host-sq-row"><span>Load (1m)</span><strong id="hostLoad">—</strong></div>
+            <div class="host-sq-bar"><span id="hostLoadBar" style="width:0%;background:var(--lime)"></span></div>
+            <div class="host-sq-row" style="font-size:10.5px;color:var(--dim)"><span id="hostCPUs">— cores</span></div>
+          </div>
+          <div class="host-sq-foot">
+            <span id="hostUp">up —</span>
+            <span id="hostKern">—</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="sec-head" style="margin-top:6px;gap:12px;flex-wrap:wrap">
+        <div style="display:flex;align-items:baseline;gap:12px;flex-wrap:wrap">
+          <h2 class="sec-title" style="font-size:18px">Containers Health Status</h2>
+          <span style="font-size:11.5px;color:var(--dim)" id="hostBadge">rootless</span>
+        </div>
+        <div class="view-switch" id="healthViewSwitch">
+          <button data-hv="list" class="active">List</button>
+          <button data-hv="grid">Grid</button>
+        </div>
+      </div>
+      <div class="table-wrap" id="healthTableWrap">
+        <table class="health">
+          <thead>
+            <tr>
+              <th>CONTAINER</th>
+              <th>MEMORY</th>
+              <th>PIDS</th>
+              <th>CPU (MS)</th>
+              <th>UPTIME</th>
+              <th>STATUS</th>
+            </tr>
+          </thead>
+          <tbody id="healthBody"></tbody>
+        </table>
+      </div>
+      <div class="health-grid" id="healthGrid" style="display:none"></div>
+    </div>
+
+    <!-- CONTAINERS -->
+    <div class="view" id="view-containers">
+      <div class="sec-head" style="gap:12px;flex-wrap:wrap">
+        <div style="display:flex;align-items:center;gap:12px">
+          <h1 class="sec-title">Live Containers &amp; Logs</h1>
+          <span class="badge cyan" id="ctTabCount">0 live</span>
+        </div>
+        <button class="btn-outline" id="toggleAllCts" style="display:none">Expand all</button>
+      </div>
+      <div id="fullContainers"></div>
+    </div>
+
+    <!-- RUNNER -->
+    <div class="view" id="view-runner">
+      <div class="sec-head">
+        <h1 class="sec-title">Sandbox Runner</h1>
+        <span class="badge cyan" id="runHint">Ctrl + Enter to execute</span>
+      </div>
+      <div class="preset-bar">
+        <span class="preset-lbl">Presets</span>
+        <button class="preset-chip" data-preset="py-hello">Hello Python</button>
+        <button class="preset-chip" data-preset="py-mem">Memory Wave (52 MB)</button>
+        <button class="preset-chip" data-preset="py-cpu">CPU Throttle</button>
+        <button class="preset-chip" data-preset="sh-pids">Multi-PID (5 strands)</button>
+        <button class="preset-chip" data-preset="node-json">Node JSON</button>
+        <button class="preset-chip" data-preset="alpine-sh">Alpine Shell</button>
+      </div>
+      <div class="runner-grid">
+        <div class="panel">
+          <div class="form-row">
+            <label class="field"><span>Image</span>
+              <select id="img">
+                <option value="python">python</option>
+                <option value="node">node</option>
+                <option value="alpine">alpine</option>
+                <option value="debian">debian</option>
+                <option value="ruby">ruby</option>
+                <option value="perl">perl</option>
+                <option value="php">php</option>
+              </select>
+            </label>
+            <label class="field"><span>Memory</span><input id="mem" value="64m"></label>
+            <label class="field"><span>PIDs</span><input id="pids" value="32"></label>
+            <label class="field"><span>CPUs</span><input id="cpus" value="1"></label>
+            <label class="field"><span>Timeout</span><input id="timeout" value="5s"></label>
+          </div>
+          <div class="editor-chrome">
+            <div class="editor-bar">
+              <div class="dots"><i></i><i></i><i></i><span id="editorFileLabel" style="margin-left:6px">script.py</span></div>
+              <span style="color:var(--dim);font-weight:500">Isolated Sandbox</span>
+            </div>
+            <textarea class="code-area" id="code" spellcheck="false">print("Hello from Silo sandbox!")</textarea>
+          </div>
+          <div class="form-row" style="margin-top:12px;align-items:flex-end;margin-bottom:0">
+            <label class="field"><span>Stdin (optional)</span><input id="stdin" placeholder="Input piped to stdin"></label>
+            <button class="btn-primary" id="runBtn" style="padding:10px 22px;font-size:13px">▸ EXECUTE</button>
+          </div>
+        </div>
+        <div class="panel" style="display:flex;flex-direction:column">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap">
+            <div class="out-tabs" style="margin:0;border:none">
+              <button class="out-tab active" data-out="stdout">STDOUT</button>
+              <button class="out-tab" data-out="stderr">STDERR</button>
+              <button class="out-tab" data-out="crash">CRASH JSON</button>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px">
+              <button class="btn-outline" id="copyOutBtn" title="Copy current output">Copy</button>
+              <span id="runMeta" class="badge">idle</span>
+            </div>
+          </div>
+          <div class="run-stats" id="runStats">
+            <span>Ready to boot ephemeral rootless container</span>
+          </div>
+          <pre class="console" id="consoleOut">Ready. Press EXECUTE or Ctrl+Enter to boot an ephemeral container.</pre>
+          <div style="margin-top:14px;font-size:11px;font-weight:700;color:var(--dim);letter-spacing:.08em;text-transform:uppercase">Recent Runs</div>
+          <div id="runHistory" style="display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:130px;overflow:auto"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- IMAGES -->
+    <div class="view" id="view-images">
+      <div class="sec-head">
+        <h1 class="sec-title">Runtime Images</h1>
+        <span class="badge cyan" id="imgSummary">loading...</span>
+      </div>
+      <div class="img-overview" id="imgOverview">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+          <span style="font-size:13px;font-weight:600;color:var(--text-soft)">Local Rootfs Cache</span>
+          <span id="imgCacheStats" style="font-size:12px;font-weight:600;color:var(--muted)">Scanning...</span>
+        </div>
+        <div class="img-disk-bar" id="imgDiskBar"></div>
+      </div>
+      <div class="img-grid" id="imgGrid"></div>
+    </div>
+  </main>
+
+  <!-- ── RIGHT TELEMETRY RAIL ─────────────────────────────────── -->
+  <aside class="rail">
+    <div class="rail-sec">
+      <div class="sec-head" style="margin-bottom:8px">
+        <div class="sec-title sm">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 20V10M18 20V4M6 20v-4"/></svg>
+          Total Memory
+        </div>
+        <span style="font-size:11px;font-weight:600;color:var(--dim)" id="usageUnit">MiB</span>
+      </div>
+      <div class="chart-legend">
+        <span><i></i>Sum of active containers</span>
+        <span id="usagePeak">peak 0</span>
+      </div>
+      <canvas class="chart-box" id="usageChart" title="Live aggregate RAM across all running containers (sampled every 0.5s)"></canvas>
+      <div class="axis-labels" id="usageAxis"><span>-9s</span><span>-6s</span><span>-3s</span><span class="cur">now</span></div>
+      <div class="rail-kpis">
+        <div class="rail-kpi">
+          <div class="lbl">ACTIVE</div>
+          <div class="val lime" id="rk-active">↗ 0</div>
+        </div>
+        <div class="rail-kpi" title="Concurrent HTTP /api/run slots currently in use (CLI runs are not limited)">
+          <div class="lbl">API SLOTS</div>
+          <div class="val" id="rk-inflight">0 / 4</div>
+        </div>
+        <div class="rail-kpi">
+          <div class="lbl">CRASHES</div>
+          <div class="val" id="rk-crashes">0</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="rail-sec" style="flex:1">
+      <div class="sec-head" style="margin-bottom:12px">
+        <div class="sec-title sm">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="12 2 22 12 12 22 2 12 12 2"/></svg>
+          Runtime Trace
+        </div>
+        <button class="icon-btn" id="clearCrashes" title="Clear crash history">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/></svg>
+        </button>
+      </div>
+      <select id="traceFilter" aria-label="Filter runtime trace" style="width:100%;margin-bottom:8px;padding:6px 8px;font-family:var(--sans);font-size:12px;background:var(--bg-card);color:var(--text);border:1px solid var(--line-strong);border-radius:2px">
+        <option value="">All</option>
+      </select>
+      <div class="trace-list" id="traceList"></div>
+    </div>
+
+    <div class="rail-sec">
+      <div class="sec-head" style="margin-bottom:10px">
+        <div class="sec-title sm">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          Memory Snapshot
+        </div>
+        <button class="icon-btn" id="exportSnap" title="Download telemetry JSON">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        </button>
+      </div>
+      <div class="snap-card">
+        <svg width="46" height="54" viewBox="0 0 46 54" fill="none">
+          <path d="M4 3h26l12 12v34a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" style="fill:var(--bg-card);stroke:var(--line-strong)"/>
+          <path d="M30 3v12h12" style="fill:var(--cyan-soft);stroke:var(--line-strong)"/>
+          <text x="23" y="34" text-anchor="middle" style="fill:var(--cyan)" font-family="ui-monospace,monospace" font-size="10" font-weight="700">MEM</text>
+        </svg>
+        <div>
+          <div class="snap-title" id="snapTitle">SYSTEM SUMMARY</div>
+          <div class="snap-desc" id="snapDesc">Waiting for container snapshot...</div>
+        </div>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<div class="kill-backdrop" id="killModal" role="dialog" aria-modal="true" aria-labelledby="killTitle">
+  <div class="kill-modal">
+    <h3 id="killTitle">Kill container?</h3>
+    <p id="killDesc">This terminates the container and its processes immediately and records a manual termination report.</p>
+    <div class="kill-actions">
+      <button class="btn-outline" id="killCancelBtn">Cancel</button>
+      <button class="btn-danger-solid" id="killConfirmBtn">Kill Container</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const tokenEl = $("token");
+tokenEl.value = sessionStorage.getItem("silo_token") || "";
+
+let cachedTheme = {
+  isLight: false,
+  gridLine: "rgba(255,255,255,0.035)",
+  chartStroke: "rgba(215,219,224,0.42)",
+  lineStrong: "rgba(255,255,255,0.11)",
+  dim: "#5d646f",
+  cyan: "#6ea8b3",
+  cyanSoft: "rgba(110,168,179,0.12)",
+  lime: "#aab56a",
+  limeInk: "#121417",
+};
+let lastAccentKey = "";
+
+function refreshThemeCache() {
+  const cs = getComputedStyle(document.documentElement);
+  cachedTheme = {
+    isLight: document.documentElement.dataset.theme === "light",
+    gridLine: cs.getPropertyValue("--grid-line").trim() || "rgba(255,255,255,0.04)",
+    chartStroke: cs.getPropertyValue("--chart-stroke").trim() || "rgba(215,219,224,0.42)",
+    lineStrong: cs.getPropertyValue("--line-strong").trim() || "rgba(255,255,255,0.11)",
+    dim: cs.getPropertyValue("--dim").trim() || "#5d646f",
+    cyan: cs.getPropertyValue("--cyan").trim() || "#6ea8b3",
+    cyanSoft: cs.getPropertyValue("--cyan-soft").trim() || "rgba(110,168,179,0.12)",
+    lime: cs.getPropertyValue("--lime").trim() || "#aab56a",
+    limeInk: cs.getPropertyValue("--lime-ink").trim() || "#121417",
+  };
+}
+
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  localStorage.setItem("silo_theme", theme);
+  $("themeIcon").innerHTML = theme === "light"
+    ? '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>'
+    : '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
+  lastAccentKey = "";
+  refreshThemeCache();
+}
+applyTheme(localStorage.getItem("silo_theme") || "dark");
+$("themeToggle").addEventListener("click", () => {
+  applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
+  renderSnapshot(lastSnap, false);
+});
+
+let es = null;
+let lastSnap = { health: {}, containers: [], crashes: [] };
+let healthViewMode = localStorage.getItem("silo_health_view") || "list";
+function syncHealthViewButtons() {
+  document.querySelectorAll("#healthViewSwitch button").forEach(b => {
+    b.classList.toggle("active", b.dataset.hv === healthViewMode);
+  });
+  $("healthTableWrap").style.display = healthViewMode === "list" ? "" : "none";
+  $("healthGrid").style.display = healthViewMode === "grid" ? "" : "none";
+}
+document.querySelectorAll("#healthViewSwitch button").forEach(b => {
+  b.addEventListener("click", () => {
+    healthViewMode = b.dataset.hv;
+    localStorage.setItem("silo_health_view", healthViewMode);
+    syncHealthViewButtons();
+    renderSnapshot(lastSnap, false);
+  });
+});
+syncHealthViewButtons();
+
+let selectedPID = null;
+let expandedPIDs = new Set();
+
+function toggleContainerCard(pid) {
+  if (expandedPIDs.has(pid)) expandedPIDs.delete(pid);
+  else expandedPIDs.add(pid);
+  renderSnapshot(lastSnap, false);
+}
+
+function openContainerDetails(pid) {
+  expandedPIDs.add(pid);
+  switchView("containers");
+  renderSnapshot(lastSnap, false);
+}
+
+function cycleHero(delta) {
+  const cts = (lastSnap && lastSnap.containers) || [];
+  if (cts.length < 2) return;
+  const idx = cts.findIndex(c => c.State && c.State.pid === selectedPID);
+  const nextIdx = (Math.max(0, idx) + delta + cts.length) % cts.length;
+  selectedPID = cts[nextIdx].State.pid;
+  renderSnapshot(lastSnap, false);
+}
+
+$("heroPrev").addEventListener("click", () => cycleHero(-1));
+$("heroNext").addEventListener("click", () => cycleHero(1));
+document.addEventListener("keydown", (e) => {
+  const tag = (e.target && e.target.tagName) || "";
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+  if (!$("view-overview").classList.contains("active")) return;
+  if (e.key === "ArrowLeft") cycleHero(-1);
+  else if (e.key === "ArrowRight") cycleHero(1);
+});
+
+$("toggleAllCts").addEventListener("click", () => {
+  const cts = (lastSnap && lastSnap.containers) || [];
+  if (expandedPIDs.size >= cts.length) expandedPIDs.clear();
+  else cts.forEach(c => { if (c.State && c.State.pid) expandedPIDs.add(c.State.pid); });
+  renderSnapshot(lastSnap, false);
+});
+let memHistory = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+let activeOutTab = "stdout";
+let lastRunResult = { stdout: "", stderr: "", crash_report: null };
+let runHistory = [];
+let canvasSeeds = new Map();
+let prevCPUMap = new Map();
+let prevThrottleMap = new Map();
+let prevSampleTsMap = new Map();
+let latestMetaMap = new Map();
+
+function applyDynamicAccent(state) {
+  // Keep global --cyan healthy across all other containers; only override globally during kill-flash.
+  // Individual hero card states (frozen/warn/critical) are scoped via CSS classes on .hero-card.
+  const isLight = document.documentElement.dataset.theme === "light";
+  const effective = state === "killflash" ? "killflash" : "default";
+  const key = `${isLight ? "L" : "D"}:${effective}`;
+  if (key === lastAccentKey) return;
+  lastAccentKey = key;
+  const root = document.documentElement.style;
+  if (effective === "killflash") {
+    const c = isLight ? "#9a493c" : "#c87466";
+    root.setProperty("--cyan", c);
+    root.setProperty("--cyan-ink", isLight ? "#e7e5de" : "#121417");
+    root.setProperty("--cyan-soft", isLight ? "rgba(154,73,60,0.12)" : "rgba(200,116,102,0.13)");
+    root.setProperty("--cyan-line", isLight ? "rgba(154,73,60,0.34)" : "rgba(200,116,102,0.38)");
+  } else {
+    root.removeProperty("--cyan");
+    root.removeProperty("--cyan-ink");
+    root.removeProperty("--cyan-soft");
+    root.removeProperty("--cyan-line");
+    root.removeProperty("--bg-hero-glow");
+  }
+  refreshThemeCache();
+}
+
+function classifyContainerHealth(c, cpuThrottledNow) {
+  if (c.Frozen) return "frozen";
+  const memRatio = c.MemMax > 0 ? c.MemCurrent / c.MemMax : 0;
+  const pidRatio = c.PIDsMax > 0 ? c.PIDsCurrent / c.PIDsMax : 0;
+  if (memRatio >= 0.85 || pidRatio >= 0.90) return "critical";
+  if (memRatio >= 0.60 || pidRatio >= 0.70 || cpuThrottledNow) return "warn";
+  return "running";
+}
+
+function authHeaders() {
+  const t = tokenEl.value.trim();
+  return t ? { "Authorization": "Bearer " + t } : {};
+}
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
+}
+function fmtBytes(b) {
+  if (!b || b <= 0) return "0 B";
+  const u = ["B", "KiB", "MiB", "GiB"];
+  let i = 0, v = b;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return `${v.toFixed(i === 0 ? 0 : 1)} ${u[i]}`;
+}
+function fmtUptime(startedAt) {
+  if (!startedAt) return "0s";
+  const sec = Math.max(0, Math.floor((Date.now() - Date.parse(startedAt)) / 1000));
+  if (sec < 60) return `${sec}s`;
+  if (sec < 3600) return `${Math.floor(sec/60)}m${sec%60}s`;
+  return `${Math.floor(sec/3600)}h${Math.floor((sec%3600)/60)}m`;
+}
+function hhmm(ts) {
+  const d = ts ? new Date(ts) : new Date();
+  if (isNaN(d)) return "--:--";
+  return `${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}`;
+}
+
+/* ── View Switching ─────────────────────────────────────────────── */
+let activeView = "overview";
+function switchView(name) {
+  activeView = name;
+  document.querySelectorAll(".nav-tab").forEach(b => b.classList.toggle("active", b.dataset.view === name));
+  document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === "view-" + name));
+  if (name === "images") loadImages();
+  else if (name === "overview" || name === "containers") renderSnapshot(lastSnap, false);
+}
+document.querySelectorAll(".nav-tab").forEach(b => b.addEventListener("click", () => switchView(b.dataset.view)));
+$("quickRunBtn").addEventListener("click", () => switchView("runner"));
+$("authToggle").addEventListener("click", () => $("tokenPop").classList.toggle("open"));
+document.addEventListener("click", (e) => {
+  if (!$("tokenPop").contains(e.target) && !$("authToggle").contains(e.target)) $("tokenPop").classList.remove("open");
+});
+
+/* ── Smooth Telemetry-Driven Canvas Suite (Zero Dependencies) ────── */
+const orbLerp = new Map();
+const ctHistoryMap = new Map(); // pid -> [{mem, cpu}]
+const latestLogTailMap = new Map(); // pid -> string
+let usageDisplay = memHistory.slice();
+
+function copyLogTail(pid, btn) {
+  const txt = latestLogTailMap.get(pid) || "";
+  if (!txt) return;
+  navigator.clipboard.writeText(txt).then(() => {
+    const prev = btn.textContent;
+    btn.textContent = "Copied!";
+    setTimeout(() => btn.textContent = prev, 1200);
+  }).catch(() => {});
+}
+
+function getOrbState(key, mode) {
+  if (!canvasSeeds.has(key)) {
+    const pts = [];
+    for (let i = 0; i < 96; i++) {
+      // Deterministic golden-angle spread so adding/removing PIDs keeps existing strands stable
+      const frac = ((i * 0.6180339887) % 1);
+      const a = frac * Math.PI * 2;
+      const spread = 0.28 + ((i * 0.371) % 0.92);
+      pts.push({ a, spread, phase: i * 0.83, sz: 0.95 + ((i % 4) * 0.34) });
+    }
+    canvasSeeds.set(key, { pts, mode });
+  }
+  const s = canvasSeeds.get(key);
+  s.mode = mode;
+  return s;
+}
+
+function lerpNum(a, b, f) { return a + (b - a) * f; }
+
+function syncCanvasDPR(cv) {
+  const w = cv.clientWidth;
+  const h = cv.clientHeight;
+  if (w < 10 || h < 10) return null;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const tw = Math.round(w * dpr);
+  const th = Math.round(h * dpr);
+  if (cv.width !== tw || cv.height !== th) { cv.width = tw; cv.height = th; }
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { ctx, w, h };
+}
+
+function drawUsageCanvas(t) {
+  const cv = $("usageChart");
+  if (!cv) return;
+  const s = syncCanvasDPR(cv);
+  if (!s) return;
+  const { ctx, w: W, h: H } = s;
+  ctx.clearRect(0, 0, W, H);
+
+  while (usageDisplay.length < memHistory.length) usageDisplay.push(0);
+  for (let i = 0; i < memHistory.length; i++) {
+    usageDisplay[i] = lerpNum(usageDisplay[i] || 0, memHistory[i] || 0, 0.18);
+  }
+
+  const gridCol = cachedTheme.gridLine;
+  const lineCol = cachedTheme.chartStroke;
+  const dimCol = cachedTheme.dim;
+  const limeCol = cachedTheme.lime;
+  const limeInk = cachedTheme.limeInk;
+  const padL = 38, padT = 24, padB = 10;
+  const plotW = Math.max(40, W - padL);
+  const peakRaw = Math.max(0, ...memHistory);
+  const maxV = Math.max(1024, ...usageDisplay) * 1.18;
+  const useMiB = maxV > 1024 * 1024;
+  const unit = useMiB ? "MiB" : "KiB";
+  const fmtTick = (bytes) => useMiB ? `${(bytes / (1024 * 1024)).toFixed(bytes >= 10 * 1024 * 1024 ? 0 : 1)}` : `${Math.round(bytes / 1024)}`;
+  $("usageUnit").textContent = unit;
+  const peakEl = $("usagePeak");
+  if (peakEl) peakEl.textContent = `peak ${fmtBytes(peakRaw)}`;
+
+  // Horizontal grid + Y-axis labels (0, mid, max)
+  ctx.strokeStyle = gridCol;
+  ctx.lineWidth = 1;
+  ctx.fillStyle = dimCol;
+  ctx.font = "500 9.5px system-ui, -apple-system, sans-serif";
+  ctx.textAlign = "right";
+  ctx.textBaseline = "middle";
+  const chartH = H - padT - padB;
+  [0, 0.5, 1].forEach(frac => {
+    const y = (H - padB) - frac * chartH;
+    ctx.beginPath();
+    ctx.moveTo(padL, y);
+    ctx.lineTo(W, y);
+    ctx.stroke();
+    ctx.fillText(fmtTick(maxV * frac), padL - 5, y);
+  });
+  // Vertical time grid
+  ctx.beginPath();
+  for (let i = 0; i <= 3; i++) {
+    const gx = padL + (plotW * i) / 3;
+    ctx.moveTo(gx, padT);
+    ctx.lineTo(gx, H - padB);
+  }
+  ctx.stroke();
+
+  const stepW = plotW / Math.max(1, usageDisplay.length - 1);
+  const pts = usageDisplay.map((v, i) => [padL + i * stepW, (H - padB) - (v / maxV) * chartH]);
+
+  // Soft translucent stepped area fill
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], H - padB);
+  ctx.lineTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) {
+    ctx.lineTo(pts[i][0], pts[i - 1][1]);
+    ctx.lineTo(pts[i][0], pts[i][1]);
+  }
+  ctx.lineTo(pts[pts.length - 1][0], H - padB);
+  ctx.closePath();
+  const grad = ctx.createLinearGradient(0, padT, 0, H - padB);
+  grad.addColorStop(0, cachedTheme.cyanSoft);
+  grad.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  // Crisp stepped trace line
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) {
+    ctx.lineTo(pts[i][0], pts[i - 1][1]);
+    ctx.lineTo(pts[i][0], pts[i][1]);
+  }
+  ctx.strokeStyle = lineCol;
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  // Callout pill at live marker (now)
+  const hiIdx = pts.length - 1;
+  const [hx, hy] = pts[hiIdx];
+  const hv = usageDisplay[hiIdx] || 0;
+  const label = `${fmtTick(hv)} ${unit}`;
+
+  ctx.strokeStyle = limeCol;
+  ctx.globalAlpha = 0.45;
+  ctx.beginPath();
+  ctx.moveTo(hx, hy);
+  ctx.lineTo(hx, H - padB);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  // Pulsing live dot
+  const pulse = 2.8 + Math.sin(t * 3.5) * 1.1;
+  ctx.fillStyle = limeCol;
+  ctx.beginPath();
+  ctx.arc(hx, hy, pulse, 0, Math.PI * 2);
+  ctx.fill();
+
+  const bw = 58, bh = 16;
+  const bx = Math.min(W - bw - 1, Math.max(padL, hx - bw + 2));
+  const by = Math.max(2, hy - 22);
+  ctx.fillStyle = limeCol;
+  ctx.beginPath();
+  ctx.roundRect(bx, by, bw, bh, 3);
+  ctx.fill();
+  ctx.fillStyle = limeInk;
+  ctx.font = "700 9.5px system-ui, -apple-system, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, bx + bw / 2, by + bh / 2 + 0.5);
+}
+
+let lastAnimMs = 0;
+function animateLoop(now) {
+  requestAnimationFrame(animateLoop);
+  if (document.hidden || (now - lastAnimMs) < 33) return;
+  lastAnimMs = now;
+
+  const t = now * 0.001;
+  const isLight = cachedTheme.isLight;
+  const accentCol = cachedTheme.cyan;
+  const viewRoot = document.querySelector(".view.active");
+
+  // 1) Filament Orbs (only inside the active visible tab; skips closed accordions)
+  if (viewRoot && (activeView === "overview" || activeView === "containers")) {
+    viewRoot.querySelectorAll("canvas[data-orb]").forEach(cv => {
+      if (cv.offsetParent === null) return;
+      const s = syncCanvasDPR(cv);
+      if (!s) return;
+    const { ctx, w, h } = s;
+    ctx.clearRect(0, 0, w, h);
+
+    const key = cv.dataset.orb;
+    const mode = cv.dataset.mode || "running";
+    const hero = cv.dataset.hero === "1";
+    const threadCount = Math.max(1, Math.min(96, parseInt(cv.dataset.threads || "1", 10)));
+    const targetMem = Math.max(0, Math.min(1, parseFloat(cv.dataset.memRatio || "0.25")));
+    const targetCPU = Math.max(0, Math.min(1, parseFloat(cv.dataset.cpuRate || "0.15")));
+    const targetAnon = Math.max(0, Math.min(1, parseFloat(cv.dataset.anonFrac || "0.65")));
+    const targetKern = Math.max(0, Math.min(1, parseFloat(cv.dataset.kernelFrac || "0.20")));
+
+    if (!orbLerp.has(key)) {
+      orbLerp.set(key, { mem: targetMem, cpu: targetCPU, anon: targetAnon, kern: targetKern });
+    }
+    const sm = orbLerp.get(key);
+    sm.mem = lerpNum(sm.mem, targetMem, 0.12);
+    sm.cpu = lerpNum(sm.cpu, targetCPU, 0.14);
+    sm.anon = lerpNum(sm.anon, targetAnon, 0.10);
+    sm.kern = lerpNum(sm.kern, targetKern, 0.10);
+
+    const state = getOrbState(key, mode);
+    const cx = hero ? w * 0.28 : w * 0.5;
+    const cy = h * 0.49;
+    const baseRad = Math.min(w, h) * (hero ? 0.36 : 0.32);
+    const reachScale = 0.58 + sm.mem * 0.62;
+
+    const primaryRGB =
+      mode === "critical" || mode === "crashed" ? (isLight ? "166,82,68" : "200,116,102") :
+      mode === "warn" ? (isLight ? "143,116,50" : "191,163,93") :
+      mode === "frozen" ? (isLight ? "109,116,126" : "126,134,145") :
+      (isLight ? "63,119,130" : "110,168,179");
+    const kernelRGB = isLight ? "106,120,58" : "170,181,106";
+    const cacheRGB = isLight ? "67,72,80" : "196,204,214";
+
+    const speed = mode === "frozen" ? 0 : mode === "crashed" ? 0.14 : (0.20 + sm.cpu * 1.55);
+    const animT = mode === "frozen" ? 0 : t;
+
+    // Subtle expanding sonar ring (signals live heartbeat / pressure without visual noise)
+    if (mode !== "frozen") {
+      const cycle = ((t * (mode === "critical" ? 0.95 : mode === "warn" ? 0.72 : 0.42)) % 1);
+      const rr = (hero ? 14 : 8) + cycle * (hero ? 72 : 36);
+      ctx.strokeStyle = `rgba(${primaryRGB},${(1 - cycle) * (mode === "critical" ? 0.35 : 0.20)})`;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rr, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Core breathing glow scaled by memory pressure
+    const breathe = mode === "frozen" ? 0 : Math.sin(t * (1.8 + sm.cpu * 2.5)) * (hero ? 5 : 2.5);
+    const glowR = (hero ? 42 : 24) + sm.mem * (hero ? 40 : 20) + breathe;
+    const g = ctx.createRadialGradient(cx, cy, 1, cx, cy, Math.max(4, glowR));
+    g.addColorStop(0, `rgba(${primaryRGB},${mode === "frozen" ? 0.18 : 0.52})`);
+    g.addColorStop(1, `rgba(${primaryRGB},0)`);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(cx, cy, Math.max(4, glowR), 0, Math.PI * 2);
+    ctx.fill();
+
+    // Render exact filament count mapped from PIDs/slots, colored by memory.stat (anon/kernel/file)
+    const anonCut = Math.round(threadCount * sm.anon);
+    const kernelCut = anonCut + Math.round(threadCount * sm.kern);
+    for (let idx = 0; idx < threadCount; idx++) {
+      const p = state.pts[idx];
+      let strandRGB = primaryRGB;
+      if (mode !== "frozen" && mode !== "crashed") {
+        if (idx >= kernelCut) strandRGB = cacheRGB;
+        else if (idx >= anonCut) strandRGB = kernelRGB;
+      }
+      const jitter = mode === "critical" ? Math.sin(t * 9 + idx * 1.7) * 0.035 : 0;
+      const sway = Math.sin(animT * speed + p.phase) * (0.06 + sm.cpu * 0.16) + jitter;
+      let ex, ey;
+      if (hero) {
+        const span = Math.min(1.5, 0.35 + (threadCount / 36));
+        const ang = ((idx + 0.5) / threadCount - 0.5) * Math.PI * span + sway;
+        const len = baseRad * reachScale * (0.78 + p.spread * 0.62);
+        ex = cx + Math.cos(ang) * len;
+        ey = cy + Math.sin(ang) * len * 0.88;
+      } else {
+        const ang = ((idx / threadCount) * Math.PI * 2) + animT * speed * 0.18 + sway * 0.4;
+        const len = baseRad * reachScale * (0.62 + p.spread * 0.48);
+        ex = cx + Math.cos(ang) * len;
+        ey = cy + Math.sin(ang) * len;
+      }
+
+      const lineAlpha = threadCount <= 12 ? (hero ? 0.58 : 0.45) : (hero ? 0.30 : 0.24);
+      ctx.strokeStyle = `rgba(${strandRGB},${lineAlpha})`;
+      ctx.lineWidth = threadCount <= 12 ? 1.2 : 0.85;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      const mx = (cx + ex) * 0.5 + Math.cos(p.phase + animT * speed * 0.4) * (hero ? 14 : 5);
+      const my = (cy + ey) * 0.5 + Math.sin(p.phase) * (hero ? 16 : 5);
+      ctx.quadraticCurveTo(mx, my, ex, ey);
+      ctx.stroke();
+
+      ctx.fillStyle = `rgba(${strandRGB},${mode === "frozen" ? 0.55 : 0.94})`;
+      ctx.beginPath();
+      ctx.arc(ex, ey, p.sz * (hero ? 1.1 : 0.82), 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+      // Center nucleus
+      ctx.fillStyle = mode === "running" && !isLight ? "#e6fbff" : `rgb(${primaryRGB})`;
+      ctx.beginPath();
+      ctx.arc(cx, cy, hero ? 3.8 : 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    // 2) Live Hero Oscilloscope Waveform (only on overview)
+    if (activeView === "overview") {
+      viewRoot.querySelectorAll("canvas[data-wave]").forEach(cv => {
+        const s = syncCanvasDPR(cv);
+        if (!s) return;
+        const { ctx, w, h } = s;
+        ctx.clearRect(0, 0, w, h);
+        const active = cv.dataset.active === "1";
+        const cpu = Math.max(0.08, Math.min(1, parseFloat(cv.dataset.cpuRate || "0.25")));
+        const bars = 18;
+        const gap = w / bars;
+        ctx.fillStyle = active ? accentCol : cachedTheme.dim;
+        for (let i = 0; i < bars; i++) {
+          const ph = t * (active ? (2.2 + cpu * 6.5) : 0) + i * 0.55;
+          const amp = active ? (0.22 + (0.35 + cpu * 0.43) * Math.abs(Math.sin(ph) * Math.cos(ph * 0.43))) : 0.14;
+          const bh = Math.max(2, amp * h);
+          ctx.globalAlpha = active ? (0.38 + amp * 0.62) : 0.35;
+          ctx.fillRect(i * gap + 1, (h - bh) * 0.5, Math.max(2, gap - 2.2), bh);
+        }
+        ctx.globalAlpha = 1;
+      });
+    }
+
+    // 3) Per-Container Live Dual Sparkline (only open accordions on containers tab)
+    if (activeView === "containers") {
+      viewRoot.querySelectorAll("canvas[data-spark]").forEach(cv => {
+        if (cv.offsetParent === null) return;
+        const s = syncCanvasDPR(cv);
+        if (!s) return;
+        const { ctx, w, h } = s;
+        ctx.clearRect(0, 0, w, h);
+        const pid = parseInt(cv.dataset.spark, 10);
+        const hist = ctHistoryMap.get(pid) || [];
+        if (hist.length < 2) {
+          ctx.strokeStyle = cachedTheme.lineStrong;
+          ctx.beginPath();
+          ctx.moveTo(0, h * 0.6);
+          ctx.lineTo(w, h * 0.6);
+          ctx.stroke();
+          return;
+        }
+        const step = w / Math.max(1, hist.length - 1);
+        ctx.beginPath();
+        ctx.moveTo(0, h);
+        hist.forEach((pt, i) => ctx.lineTo(i * step, h - 4 - pt.mem * (h - 10)));
+        ctx.lineTo((hist.length - 1) * step, h);
+        ctx.closePath();
+        ctx.fillStyle = cachedTheme.cyanSoft;
+        ctx.fill();
+
+        ctx.beginPath();
+        hist.forEach((pt, i) => {
+          const x = i * step, y = h - 4 - pt.mem * (h - 10);
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.strokeStyle = accentCol;
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+
+        ctx.beginPath();
+        hist.forEach((pt, i) => {
+          const x = i * step, y = h - 4 - pt.cpu * (h - 10);
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.strokeStyle = cachedTheme.lime;
+        ctx.lineWidth = 1.3;
+        ctx.setLineDash([4, 3]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      });
+    }
+  }
+
+  // 4) Right-Rail Animated Stepped Usage Chart
+  drawUsageCanvas(t);
+}
+requestAnimationFrame(animateLoop);
+
+/* ── SVG Helpers: Equalizer Bars & Radial Sunburst Gauge ────────── */
+function eqBarsHTML(ratio, cls) {
+  const filled = Math.round(Math.max(0, Math.min(1, ratio)) * 10);
+  let out = '<div class="eq-bars">';
+  for (let i = 10; i >= 1; i--) {
+    out += `<span class="${i <= filled ? "on " + (cls || "") : ""}"></span>`;
+  }
+  return out + "</div>";
+}
+
+function radialGaugeSVG(pct, color) {
+  const total = 32;
+  const filled = Math.round((Math.max(0, Math.min(100, pct)) / 100) * total);
+  let ticks = "";
+  for (let i = 0; i < total; i++) {
+    const deg = (i / total) * 360 - 90;
+    const col = i < filled ? color : "var(--tick-off)";
+    ticks += `<line x1="28" y1="5" x2="28" y2="11" stroke="${col}" stroke-width="1.4" transform="rotate(${deg} 28 28)"/>`;
+  }
+  return `<svg width="56" height="56" viewBox="0 0 56 56">${ticks}<text x="28" y="31" text-anchor="middle" style="fill:var(--text)" font-size="10.5" font-weight="700">${pct}%</text></svg>`;
+}
+
+function waveformCanvas(active, cpuRate) {
+  return `<canvas data-wave="1" data-active="${active ? "1" : "0"}" data-cpu-rate="${(cpuRate || 0).toFixed(3)}"></canvas>`;
+}
+
+function renderUsageChart() {
+  // Rendering is driven smoothly at 60fps inside animateLoop -> drawUsageCanvas()
+}
+
+/* ── Main Render ────────────────────────────────────────────────── */
+async function ctAction(pid, action) {
+  await fetch(`/api/containers/${pid}/${action}`, { method: "POST", headers: authHeaders() });
+}
+
+let pendingKillPID = null;
+let killFlashTimer = null;
+
+function triggerKillFlash() {
+  document.body.classList.remove("kill-flash");
+  void document.body.offsetWidth; // restart CSS animation cleanly
+  document.body.classList.add("kill-flash");
+  applyDynamicAccent("killflash");
+  clearTimeout(killFlashTimer);
+  killFlashTimer = setTimeout(() => {
+    document.body.classList.remove("kill-flash");
+    lastAccentKey = "";
+    renderSnapshot(lastSnap, false);
+  }, 820);
+}
+
+// Endings other than a manual kill get one slow border pulse in their own colour.
+const ENDING_COLORS = {
+  CLEAN_EXIT: "#3fbf6a",          // green
+  ERROR_EXIT: "#3d8bfd",          // blue
+  OUT_OF_MEMORY_KILL: "#ff8c1a",  // orange
+  TIME_LIMIT_EXCEEDED: "#f5d90a", // yellow
+  SIGNAL_EXIT: "#ff5fa8",         // pink
+  SETUP_FAILURE: "#a05cff",       // purple
+  PID_LIMIT_BREACHED: "#1fb5a8",  // teal
+};
+const ENDING_LABELS = {
+  MANUAL_KILL: "Killed by user",
+  CLEAN_EXIT: "Finished cleanly",
+  ERROR_EXIT: "Exited with error",
+  OUT_OF_MEMORY_KILL: "Out of memory",
+  TIME_LIMIT_EXCEEDED: "Time limit",
+  SIGNAL_EXIT: "Stopped by signal",
+  SETUP_FAILURE: "Setup failed",
+  PID_LIMIT_BREACHED: "Process limit",
+};
+const TRACE_ROWS = 12;
+const startsSeen = new Map();
+for (const [value, label] of [["STARTED", "Started"], ...Object.entries(ENDING_LABELS)]) {
+  $("traceFilter").add(new Option(label, value));
+}
+$("traceFilter").addEventListener("change", () => renderSnapshot(lastSnap, false));
+const killedHere = new Set(); // already flashed by the Kill button
+let seenEndings = null;       // null until the first snapshot, so history never blinks
+const pulseQueue = [];
+let pulsing = false;
+
+function noteEndings(snap) {
+  const all = [...(snap.crashes || []), ...(snap.endings || [])];
+  const first = seenEndings === null;
+  if (first) seenEndings = new Set();
+  all.forEach(e => {
+    const key = `${e.timestamp}|${e.container_pid}|${e.failure_reason}`;
+    if (seenEndings.has(key)) return;
+    seenEndings.add(key);
+    if (first) return;
+    if (e.failure_reason === "MANUAL_KILL") {
+      if (!killedHere.delete(e.container_pid)) triggerKillFlash();
+    } else if (ENDING_COLORS[e.failure_reason] && pulseQueue.length < 6) {
+      pulseQueue.push(ENDING_COLORS[e.failure_reason]);
+    }
+  });
+  playPulse();
+}
+
+function playPulse() {
+  if (pulsing || !pulseQueue.length) return;
+  pulsing = true;
+  const color = pulseQueue.shift();
+  const frame = document.createElement("div");
+  frame.style.cssText = `position:fixed;inset:0;pointer-events:none;z-index:99;opacity:0;` +
+    `border:3px solid ${color};box-shadow:inset 0 0 28px ${color}66`;
+  document.body.appendChild(frame);
+  frame.animate([{ opacity: 0 }, { opacity: 1 }, { opacity: 0 }], { duration: 1600, easing: "ease-in-out" })
+    .onfinish = () => { frame.remove(); pulsing = false; playPulse(); };
+}
+
+function requestKill(pid) {
+  const cts = (lastSnap && lastSnap.containers) || [];
+  const item = cts.find(c => c.State && c.State.pid === pid);
+  const img = item && item.State ? item.State.image : "container";
+  pendingKillPID = pid;
+  $("killTitle").textContent = `Kill PID ${pid} (${img})?`;
+  $("killDesc").textContent = `Terminates this running ${img} container and all child processes immediately. A manual termination report will be saved.`;
+  $("killModal").classList.add("open");
+}
+
+function closeKillModal() {
+  pendingKillPID = null;
+  $("killModal").classList.remove("open");
+}
+
+$("killCancelBtn").addEventListener("click", closeKillModal);
+$("killModal").addEventListener("click", (e) => {
+  if (e.target === $("killModal")) closeKillModal();
+});
+$("killConfirmBtn").addEventListener("click", async () => {
+  if (pendingKillPID === null) return;
+  const pid = pendingKillPID;
+  closeKillModal();
+  killedHere.add(pid);
+  triggerKillFlash();
+  await ctAction(pid, "kill");
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && $("killModal").classList.contains("open")) closeKillModal();
+});
+
+function selectContainer(pid) {
+  selectedPID = pid;
+  renderSnapshot(lastSnap, false);
+}
+
+function setTxt(el, val) {
+  if (el && el.textContent !== val) el.textContent = val;
+}
+
+function syncKeyedChildren(parent, ids, createEl, updateEl) {
+  const existing = new Map();
+  Array.from(parent.children).forEach(ch => {
+    const k = ch.dataset ? ch.dataset.pid : "";
+    if (k) existing.set(k, ch);
+    else ch.remove();
+  });
+  const keep = new Set();
+  ids.forEach((item, idx) => {
+    const key = String(item.pid);
+    keep.add(key);
+    let el = existing.get(key);
+    if (!el) {
+      el = createEl(item);
+      el.dataset.pid = key;
+    }
+    updateEl(el, item);
+    if (parent.children[idx] !== el) {
+      parent.insertBefore(el, parent.children[idx] || null);
+    }
+  });
+  existing.forEach((el, k) => {
+    if (!keep.has(k)) el.remove();
+  });
+}
+
+function statusMeta(c) {
+  const st = c.State || {};
+  const meta = latestMetaMap.get(st.pid) || { cpuRate: 0, healthMode: classifyContainerHealth(c, false), throttledNow: false };
+  const mode = meta.healthMode;
+  const gCol =
+    mode === "critical" ? "var(--fail)" :
+    mode === "warn" ? "var(--lime)" :
+    mode === "frozen" ? "var(--muted)" :
+    "var(--cyan)";
+  const bCls = mode === "critical" ? "fail" : mode === "warn" ? "lime" : mode === "frozen" ? "" : "cyan";
+  const label = mode === "frozen" ? "PAUSED" : mode === "critical" ? "PRESSURE" : mode === "warn" ? (meta.throttledNow ? "THROTTLED" : "ELEVATED") : "RUNNING";
+  const pct = c.MemMax > 0 ? Math.min(100, Math.round((c.MemCurrent / c.MemMax) * 100)) : 0;
+  return { st, meta, mode, gCol, bCls, label, pct };
+}
+
+let lastHeroKey = "";
+function renderSnapshot(snap, pushSample = true) {
+  lastSnap = snap || { health: {}, containers: [], crashes: [] };
+  const h = lastSnap.health || {};
+  const cts = lastSnap.containers || [];
+  const crashes = lastSnap.crashes || [];
+  const nowMs = Date.now();
+
+  if (pushSample) {
+    // Push aggregate memory sample into stepped usage chart
+    const totalMemBytes = cts.reduce((a, c) => a + (c.MemCurrent || 0), 0);
+    memHistory.push(totalMemBytes);
+    if (memHistory.length > 18) memHistory.shift();
+
+    // Update per-container CPU rate & throttle deltas across ALL active containers
+    const livePIDs = new Set();
+    cts.forEach(c => {
+      const pid = c.State && c.State.pid;
+      if (!pid) return;
+      livePIDs.add(pid);
+      const prevCPU = prevCPUMap.get(pid) ?? (c.CPUUsageUsec || 0);
+      const prevThr = prevThrottleMap.get(pid) ?? (c.CPUThrottled || 0);
+      const prevTs = prevSampleTsMap.get(pid) ?? (nowMs - 500);
+      const elapsedUsec = Math.max(100000, (nowMs - prevTs) * 1000);
+      const cpuDeltaUs = Math.max(0, (c.CPUUsageUsec || 0) - prevCPU);
+      const throttledNow = (c.CPUThrottled || 0) > prevThr;
+      const cpuRate = Math.min(1, cpuDeltaUs / elapsedUsec);
+      prevCPUMap.set(pid, c.CPUUsageUsec || 0);
+      prevThrottleMap.set(pid, c.CPUThrottled || 0);
+      prevSampleTsMap.set(pid, nowMs);
+      latestMetaMap.set(pid, {
+        cpuRate,
+        throttledNow,
+        healthMode: classifyContainerHealth(c, throttledNow),
+      });
+      const hist = ctHistoryMap.get(pid) || [];
+      hist.push({
+        mem: c.MemMax > 0 ? Math.min(1, c.MemCurrent / c.MemMax) : 0,
+        cpu: cpuRate,
+      });
+      if (hist.length > 36) hist.shift();
+      ctHistoryMap.set(pid, hist);
+    });
+    for (const pid of prevCPUMap.keys()) {
+      if (!livePIDs.has(pid)) {
+        prevCPUMap.delete(pid);
+        prevThrottleMap.delete(pid);
+        prevSampleTsMap.delete(pid);
+        latestMetaMap.delete(pid);
+        ctHistoryMap.delete(pid);
+        latestLogTailMap.delete(pid);
+        expandedPIDs.delete(pid);
+        orbLerp.delete(`hero-${pid}`);
+        orbLerp.delete(`mini-${pid}`);
+        orbLerp.delete(`ct-${pid}`);
+      }
+    }
+  }
+  renderUsageChart(memHistory);
+
+  // Update Squircle Host Health Status card in place
+  const hTotal = Number(h.host_mem_total_bytes || 0);
+  const hUsed = Number(h.host_mem_used_bytes || 0);
+  const hMemPct = hTotal > 0 ? Math.min(100, Math.round((hUsed / hTotal) * 100)) : 0;
+  const hCPUs = Math.max(1, Number(h.host_cpus || 1));
+  const hLoad = Number(h.host_load_1m || 0);
+  const hLoadPct = Math.min(100, Math.round((hLoad / hCPUs) * 100));
+  const hStatus = (hMemPct >= 88 || hLoadPct >= 95) ? "BUSY" : (hMemPct >= 70 || hLoadPct >= 70) ? "WARM" : "OK";
+  const hBadgeCls = hStatus === "BUSY" ? "fail" : hStatus === "WARM" ? "lime" : "cyan";
+  const hBarCol = hStatus === "BUSY" ? "var(--fail)" : hStatus === "WARM" ? "var(--lime)" : "var(--cyan)";
+  setTxt($("hostState"), hStatus);
+  $("hostState").className = `badge ${hBadgeCls}`;
+  $("hostDot").style.background = hBarCol;
+  setTxt($("hostMemPct"), hTotal > 0 ? `${hMemPct}%` : "—");
+  $("hostMemBar").style.width = `${hMemPct}%`;
+  $("hostMemBar").style.background = hMemPct >= 85 ? "var(--fail)" : hMemPct >= 70 ? "var(--lime)" : "var(--cyan)";
+  setTxt($("hostMemSub"), hTotal > 0 ? `${fmtBytes(hUsed)} / ${fmtBytes(hTotal)}` : "Unavailable");
+  setTxt($("hostLoad"), hLoad.toFixed(2));
+  $("hostLoadBar").style.width = `${hLoadPct}%`;
+  $("hostLoadBar").style.background = hLoadPct >= 85 ? "var(--fail)" : hLoadPct >= 65 ? "var(--lime)" : "var(--lime)";
+  setTxt($("hostCPUs"), `${hCPUs} core${hCPUs === 1 ? "" : "s"}`);
+  const upSec = Number(h.host_uptime_sec || 0);
+  const upTxt = upSec >= 3600 ? `${Math.floor(upSec/3600)}h ${Math.floor((upSec%3600)/60)}m` : upSec > 0 ? `${Math.floor(upSec/60)}m` : "—";
+  setTxt($("hostUp"), `up ${upTxt}`);
+  setTxt($("hostKern"), (h.kernel || "—").split("-")[0]);
+
+  $("hostBadge").textContent = `${h.mode || "rootless"} · ${h.kernel || "-"} · ${h.version || ""}`;
+  $("rk-active").textContent = `↗ ${cts.length}`;
+  $("rk-inflight").textContent = `${h.in_flight_runs ?? 0} / ${h.max_concurrent ?? 0}`;
+  $("rk-crashes").textContent = `${crashes.length}`;
+  $("rk-crashes").style.color = crashes.length ? "var(--fail)" : "var(--text)";
+  $("ctTabCount").textContent = `${cts.length} live`;
+
+  // Pick hero item: active selected container > first container > latest crash > idle card
+  let heroIdx = cts.findIndex(c => c.State && c.State.pid === selectedPID);
+  if (heroIdx < 0 && cts.length > 0) heroIdx = 0;
+  let heroItem = heroIdx >= 0 ? cts[heroIdx] : null;
+  if (heroItem) selectedPID = heroItem.State.pid;
+
+  // Toggle round side carousel arrows when 2+ containers are active
+  $("heroPrev").classList.toggle("hidden", cts.length < 2);
+  $("heroNext").classList.toggle("hidden", cts.length < 2);
+
+  // Update dynamic global accent regardless of active view (hold clay alert during kill flash)
+  if (!document.body.classList.contains("kill-flash")) {
+    if (heroItem) {
+      const hm = (latestMetaMap.get(heroItem.State.pid) || {}).healthMode || classifyContainerHealth(heroItem, false);
+      applyDynamicAccent(hm);
+    } else if (crashes.length > 0) {
+      applyDynamicAccent("crashed");
+    } else {
+      applyDynamicAccent("running");
+    }
+  }
+
+  // Only rebuild heavy overview DOM when Dashboard is actually visible
+  if (activeView === "overview") {
+  if (heroItem) {
+    const st = heroItem.State || {};
+    const meta = latestMetaMap.get(st.pid) || {
+      cpuRate: 0,
+      throttledNow: false,
+      healthMode: classifyContainerHealth(heroItem, false),
+    };
+    const healthMode = meta.healthMode;
+    const throttledNow = meta.throttledNow;
+    const cpuRate = meta.cpuRate;
+    if (!document.body.classList.contains("kill-flash")) applyDynamicAccent(healthMode);
+    const memRatio = heroItem.MemMax > 0 ? Math.min(1, heroItem.MemCurrent / heroItem.MemMax) : 0;
+    const memPct = Math.round(memRatio * 100);
+    const cpuMs = ((heroItem.CPUUsageUsec || 0) / 1000).toFixed(1);
+    const totMemStat = Math.max(1, (heroItem.MemAnon || 0) + (heroItem.MemKernel || 0) + (heroItem.MemFile || 0));
+    const anonFrac = (heroItem.MemAnon || 0) / totMemStat;
+    const kernelFrac = (heroItem.MemKernel || 0) / totMemStat;
+    const pidThreads = Math.max(1, Math.min(96, heroItem.PIDsCurrent || 1));
+    const barCls = healthMode === "critical" ? "err" : healthMode === "warn" ? "warn" : "";
+    const cornerLabel =
+      healthMode === "frozen" ? "⏸ FROZEN" :
+      healthMode === "critical" ? "▲ PRESSURE" :
+      healthMode === "warn" ? (throttledNow ? "∿ THROTTLED" : "∿ ELEVATED") :
+      "∿ RUNNING";
+    const cornerCls = healthMode === "critical" ? "crashed" : healthMode === "warn" ? "warn" : healthMode === "frozen" ? "frozen" : "running";
+    const cardCls = healthMode === "critical" ? "crashed" : healthMode === "warn" ? "warn" : healthMode === "frozen" ? "frozen" : "";
+
+    const heroKey = `live:${st.pid}:${healthMode}:${heroItem.Frozen ? 1 : 0}:${cts.length}:${heroIdx}`;
+    const existingHero = $("heroSlot").querySelector(".hero-card");
+    if (lastHeroKey === heroKey && existingHero) {
+      const orb = existingHero.querySelector("canvas[data-orb]");
+      if (orb) {
+        orb.dataset.threads = String(pidThreads);
+        orb.dataset.memRatio = memRatio.toFixed(3);
+        orb.dataset.cpuRate = cpuRate.toFixed(3);
+        orb.dataset.anonFrac = anonFrac.toFixed(3);
+        orb.dataset.kernelFrac = kernelFrac.toFixed(3);
+      }
+      const wave = existingHero.querySelector("canvas[data-wave]");
+      if (wave) wave.dataset.cpuRate = cpuRate.toFixed(3);
+      setTxt(existingHero.querySelector('[data-h="memPct"]'), `${memPct}%`);
+      setTxt(existingHero.querySelector('[data-h="memSub"]'), `${fmtBytes(heroItem.MemCurrent)} / ${fmtBytes(heroItem.MemMax)}`);
+      setTxt(existingHero.querySelector('[data-h="cpuMs"]'), cpuMs);
+      setTxt(existingHero.querySelector('[data-h="cpuSub"]'), `CPU ms · ${heroItem.CPUThrottled || 0} throttled`);
+      setTxt(existingHero.querySelector('[data-h="strands"]'), `${heroItem.PIDsCurrent || 1} strand${(heroItem.PIDsCurrent || 1) === 1 ? "" : "s"} = PIDs`);
+      setTxt(existingHero.querySelector('[data-h="pidsMeta"]'), `⬡ ${heroItem.PIDsCurrent}/${heroItem.PIDsMax} PIDs`);
+      const memEq = existingHero.querySelector('[data-h="memEq"]');
+      if (memEq) memEq.innerHTML = eqBarsHTML(memRatio, barCls);
+      const cpuEq = existingHero.querySelector('[data-h="cpuEq"]');
+      if (cpuEq) cpuEq.innerHTML = eqBarsHTML(Math.min(1, cpuRate + (heroItem.CPUUsageUsec || 0) / 500000), throttledNow ? "warn" : "");
+    } else {
+      lastHeroKey = heroKey;
+      $("heroSlot").innerHTML = `
+      <div class="hero-card ${cardCls}">
+        <span class="status-corner ${cornerCls}">${cornerLabel}</span>
+        <div class="hero-body">
+          <div class="hero-visual">
+            <canvas data-orb="hero-${st.pid}" data-mode="${healthMode}" data-hero="1" data-threads="${pidThreads}" data-mem-ratio="${memRatio.toFixed(3)}" data-cpu-rate="${cpuRate.toFixed(3)}" data-anon-frac="${anonFrac.toFixed(3)}" data-kernel-frac="${kernelFrac.toFixed(3)}"></canvas>
+            <div class="orb-legend">
+              <span data-h="strands">${heroItem.PIDsCurrent || 1} strand${(heroItem.PIDsCurrent || 1) === 1 ? "" : "s"} = PIDs</span>
+              <span><i style="background:var(--cyan)"></i>anon</span>
+              <span><i style="background:var(--lime)"></i>kernel</span>
+              <span><i style="background:var(--text)"></i>cache</span>
+            </div>
+          </div>
+          <div class="hero-info">
+            <div class="hero-top">
+              <div class="hero-name">PID ${st.pid} · ${esc(st.image)}</div>
+              <div class="hero-meta-num">${cts.length > 1 ? `<span class="badge" style="margin-right:6px">${heroIdx + 1} / ${cts.length}</span>` : ""}<span data-h="pidsMeta">⬡ ${heroItem.PIDsCurrent}/${heroItem.PIDsMax} PIDs</span></div>
+            </div>
+            <div class="hero-kpis">
+              <div class="kpi-block">
+                <div data-h="memEq">${eqBarsHTML(memRatio, barCls)}</div>
+                <div>
+                  <div class="kpi-big cyan" data-h="memPct">${memPct}%</div>
+                  <div class="kpi-cap"><span class="tag">Memory</span><span data-h="memSub">${fmtBytes(heroItem.MemCurrent)} / ${fmtBytes(heroItem.MemMax)}</span></div>
+                </div>
+              </div>
+              <div class="kpi-block">
+                <div data-h="cpuEq">${eqBarsHTML(Math.min(1, cpuRate + (heroItem.CPUUsageUsec || 0) / 500000), throttledNow ? "warn" : "")}</div>
+                <div>
+                  <div class="kpi-big soft" data-h="cpuMs">${cpuMs}</div>
+                  <div class="kpi-cap"><span data-h="cpuSub">CPU ms · ${heroItem.CPUThrottled || 0} throttled</span></div>
+                </div>
+              </div>
+            </div>
+            <div class="hero-bottom">
+              <div class="hero-desc">${esc((st.args || []).join(" ") || st.payload || "")}</div>
+              <div class="wave-live" title="Live CPU activity waveform — bar speed and height scale with CPU usage">${waveformCanvas(healthMode !== "frozen", cpuRate)} ${healthMode === "frozen" ? "PAUSED" : "CPU"}</div>
+            </div>
+          </div>
+        </div>
+        <div class="hero-foot">
+          <button class="act-btn" onclick="ctAction(${st.pid}, '${heroItem.Frozen ? "resume" : "freeze"}')">${heroItem.Frozen ? "▸ Resume" : "|| Pause"}</button>
+          <div style="display:flex;gap:12px">
+            <button class="act-btn muted" onclick="openContainerDetails(${st.pid})">Layers / Logs</button>
+            <button class="act-btn danger" onclick="requestKill(${st.pid})">Kill</button>
+          </div>
+        </div>
+      </div>`;
+    }
+  } else if (crashes.length > 0) {
+    const cr = crashes[0];
+    const crashKey = `crash:${cr.container_pid}:${cr.timestamp}`;
+    if (lastHeroKey !== crashKey || !$("heroSlot").querySelector(".hero-card")) {
+      lastHeroKey = crashKey;
+      const crashThreads = Math.max(1, Math.min(48, (cr.pids_max_hits || 0) + (cr.oom_kills || 0) * 6 || 1));
+      const crashLegend = (cr.oom_kills || cr.pids_max_hits)
+        ? `${crashThreads} strand${crashThreads === 1 ? "" : "s"} · OOM/PID hits`
+        : `last event · 1 PID`;
+      $("heroSlot").innerHTML = `
+      <div class="hero-card crashed">
+        <span class="status-corner crashed">▲ ${esc(cr.failure_reason)}</span>
+        <div class="hero-body">
+          <div class="hero-visual">
+            <canvas data-orb="hero-crash" data-mode="crashed" data-hero="1" data-threads="${crashThreads}" data-mem-ratio="0.72" data-cpu-rate="0.08" data-anon-frac="1" data-kernel-frac="0"></canvas>
+            <div class="orb-legend"><span>${crashLegend}</span></div>
+          </div>
+          <div class="hero-info">
+            <div class="hero-top">
+              <div class="hero-name">Latest Event · PID ${cr.container_pid}</div>
+              <div class="hero-meta-num">${esc(hhmm(cr.timestamp))}</div>
+            </div>
+            <div class="hero-kpis">
+              <div class="kpi-block">
+                ${eqBarsHTML(1, "err")}
+                <div>
+                  <div class="kpi-big" style="color:var(--fail)">${fmtBytes(Number(cr.peak_memory_bytes || 0))}</div>
+                  <div class="kpi-cap"><span style="color:var(--fail)">Peak RAM</span><span>of ${fmtBytes(Number(cr.memory_limit_bytes || 0))}</span></div>
+                </div>
+              </div>
+              <div class="kpi-block">
+                <div>
+                  <div class="kpi-big soft">${cr.oom_kills || cr.pids_max_hits || 0}</div>
+                  <div class="kpi-cap"><span>OOM / PID hits</span></div>
+                </div>
+              </div>
+            </div>
+            <div class="hero-bottom">
+              <div class="hero-desc">No active containers. Launch one from Runner.</div>
+              <button class="btn-primary" onclick="switchView('runner')">+ Launch Sandbox</button>
+            </div>
+          </div>
+        </div>
+        <div class="hero-foot">
+          <span class="muted" style="font-size:11px;color:var(--dim)">Post-mortem report captured</span>
+          <button class="act-btn" onclick="switchView('runner')">Open Runner →</button>
+        </div>
+      </div>`;
+    }
+  } else {
+    const slots = Math.max(1, h.max_concurrent || 4);
+    const idleKey = `idle:${slots}`;
+    if (lastHeroKey !== idleKey || !$("heroSlot").querySelector(".hero-card")) {
+      lastHeroKey = idleKey;
+      $("heroSlot").innerHTML = `
+      <div class="hero-card">
+        <span class="status-corner running">∿ READY</span>
+        <div class="hero-body">
+          <div class="hero-visual">
+            <canvas data-orb="hero-idle" data-mode="running" data-hero="1" data-threads="${slots}" data-mem-ratio="0.18" data-cpu-rate="0.08" data-anon-frac="1" data-kernel-frac="0"></canvas>
+            <div class="orb-legend"><span>${slots} strands = ${slots} API slots ready</span></div>
+          </div>
+          <div class="hero-info">
+            <div class="hero-top">
+              <div class="hero-name">Silo Sandbox Engine</div>
+              <div class="hero-meta-num">${esc(h.version || "v0.4.3")}</div>
+            </div>
+            <div class="hero-kpis">
+              <div class="kpi-block">
+                ${eqBarsHTML(0.2, "")}
+                <div>
+                  <div class="kpi-big cyan">0</div>
+                  <div class="kpi-cap"><span class="tag">Active</span><span>${slots} API slots ready</span></div>
+                </div>
+              </div>
+              <div class="kpi-block">
+                <div>
+                  <div class="kpi-big soft">Ready</div>
+                  <div class="kpi-cap"><span>Memory · CPU · Process limits</span></div>
+                </div>
+              </div>
+            </div>
+            <div class="hero-bottom">
+              <div class="hero-desc">No active containers. Launch one from Runner.</div>
+              <div class="wave-live">${waveformCanvas(false, 0)} IDLE</div>
+            </div>
+          </div>
+        </div>
+        <div class="hero-foot">
+          <button class="act-btn" onclick="switchView('runner')">▸ Launch Sandbox</button>
+          <button class="act-btn muted" onclick="switchView('images')">View Images</button>
+        </div>
+      </div>`;
+    }
+  }
+
+  // Health Status Table & Grid View (in-place keyed sync so :hover never blinks)
+  if (!cts.length) {
+    if (healthViewMode === "list") {
+      if (!$("healthBody").querySelector("td[colspan]")) {
+        $("healthBody").innerHTML = `<tr><td colspan="6" style="color:var(--dim);padding:20px 10px;font-size:12.5px">No active containers. Run a script from the CLI or Runner tab.</td></tr>`;
+      }
+    } else {
+      if (!$("healthGrid").querySelector(".panel")) {
+        $("healthGrid").innerHTML = `<div class="panel" style="color:var(--dim);font-size:12.5px;grid-column:1/-1">No active containers.</div>`;
+      }
+    }
+  } else if (healthViewMode === "list") {
+    const body = $("healthBody");
+    syncKeyedChildren(
+      body,
+      cts.map(c => ({ pid: c.State.pid, c })),
+      ({ pid, c }) => {
+        const st = c.State || {};
+        const tr = document.createElement("tr");
+        tr.onclick = () => selectContainer(pid);
+        tr.title = `Click to inspect PID ${pid} in the hero card`;
+        tr.innerHTML = `
+          <td><div class="name-cell"><span data-r="ico"></span>PID ${pid} <span class="badge">${esc(st.image)}</span></div></td>
+          <td data-r="gauge"></td>
+          <td data-r="pids"></td>
+          <td data-r="cpu"></td>
+          <td data-r="up"></td>
+          <td><span data-r="badge" class="badge"></span></td>`;
+        return tr;
+      },
+      (tr, { pid, c }) => {
+        const { st, gCol, bCls, label, pct } = statusMeta(c);
+        tr.classList.toggle("selected", pid === selectedPID);
+        const ico = tr.querySelector('[data-r="ico"]');
+        setTxt(ico, c.Frozen ? "⏸" : "∿");
+        ico.style.color = c.Frozen ? "var(--muted)" : gCol;
+        const gKey = `${pct}:${gCol}`;
+        const gCell = tr.querySelector('[data-r="gauge"]');
+        if (gCell.dataset.gkey !== gKey) {
+          gCell.dataset.gkey = gKey;
+          gCell.innerHTML = radialGaugeSVG(pct, gCol);
+        }
+        setTxt(tr.querySelector('[data-r="pids"]'), `${c.PIDsCurrent} / ${c.PIDsMax}`);
+        setTxt(tr.querySelector('[data-r="cpu"]'), ((c.CPUUsageUsec || 0) / 1000).toFixed(1));
+        setTxt(tr.querySelector('[data-r="up"]'), fmtUptime(st.started_at));
+        const badge = tr.querySelector('[data-r="badge"]');
+        badge.className = `badge ${bCls}`;
+        setTxt(badge, label);
+      }
+    );
+  } else {
+    const grid = $("healthGrid");
+    syncKeyedChildren(
+      grid,
+      cts.map(c => ({ pid: c.State.pid, c })),
+      ({ pid, c }) => {
+        const st = c.State || {};
+        const tile = document.createElement("div");
+        tile.className = "health-tile";
+        tile.onclick = () => selectContainer(pid);
+        tile.title = `Click to inspect PID ${pid} in the hero card`;
+        tile.innerHTML = `
+          <div class="health-tile-top">
+            <div class="name-cell" style="font-size:13.5px">PID ${pid} <span class="badge">${esc(st.image)}</span></div>
+            <div data-r="gauge"></div>
+          </div>
+          <div class="health-tile-stats">
+            <span data-r="mem"></span>
+            <span data-r="pids"></span>
+            <span data-r="up"></span>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <span data-r="badge" class="badge"></span>
+            <span data-r="cpu" style="font-size:11px;color:var(--dim)"></span>
+          </div>`;
+        return tile;
+      },
+      (tile, { pid, c }) => {
+        const { st, gCol, bCls, label, pct } = statusMeta(c);
+        tile.classList.toggle("selected", pid === selectedPID);
+        const gKey = `${pct}:${gCol}`;
+        const gCell = tile.querySelector('[data-r="gauge"]');
+        if (gCell.dataset.gkey !== gKey) {
+          gCell.dataset.gkey = gKey;
+          gCell.innerHTML = radialGaugeSVG(pct, gCol);
+        }
+        setTxt(tile.querySelector('[data-r="mem"]'), fmtBytes(c.MemCurrent));
+        setTxt(tile.querySelector('[data-r="pids"]'), `${c.PIDsCurrent}/${c.PIDsMax} PIDs`);
+        setTxt(tile.querySelector('[data-r="up"]'), fmtUptime(st.started_at));
+        const badge = tile.querySelector('[data-r="badge"]');
+        badge.className = `badge ${bCls}`;
+        setTxt(badge, label);
+        setTxt(tile.querySelector('[data-r="cpu"]'), `${((c.CPUUsageUsec || 0) / 1000).toFixed(0)} ms`);
+      }
+    );
+  }
+  } // end activeView === "overview"
+
+  // Full Containers Tab (in-place keyed accordion blocks — zero hover blink)
+  if (activeView === "containers") {
+  const toggleBtn = $("toggleAllCts");
+  if (toggleBtn) {
+    toggleBtn.style.display = cts.length > 1 ? "" : "none";
+    toggleBtn.textContent = expandedPIDs.size >= cts.length ? "Collapse all" : "Expand all";
+  }
+  const host = $("fullContainers");
+  if (!cts.length) {
+    if (!host.querySelector(".panel")) {
+      host.innerHTML = `
+        <div class="panel" style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:28px">
+          <div>
+            <div style="font-size:17px;font-weight:700;color:var(--text);margin-bottom:4px">No live containers right now</div>
+            <div style="font-size:13px;color:var(--muted)">Launch a workload from the Runner tab or CLI to inspect live resource stats, isolation details, and streaming logs.</div>
+          </div>
+          <button class="btn-primary" onclick="switchView('runner')" style="padding:9px 18px;font-size:13px">+ Run Sandbox</button>
+        </div>`;
+    }
+  } else {
+    syncKeyedChildren(
+      host,
+      cts.map(c => ({ pid: c.State.pid, c })),
+      ({ pid, c }) => {
+        const st = c.State || {};
+        const ns = c.Namespaces || {};
+        const card = document.createElement("div");
+        card.className = "ct-card";
+        card.innerHTML = `
+          <div class="ct-acc-head" onclick="toggleContainerCard(${pid})">
+            <div class="ct-acc-id">
+              <span data-r="dot" class="status-dot" style="margin-right:0;flex-shrink:0"></span>
+              <span>PID ${pid}</span>
+              <span class="badge">${esc(st.image)}</span>
+              <span data-r="badge" class="badge"></span>
+            </div>
+            <div class="ct-acc-ram ct-acc-hide">
+              <span data-r="hram"></span>
+              <div class="ct-acc-bar"><span data-r="hbar"></span></div>
+            </div>
+            <div data-r="hpids" class="ct-acc-num ct-acc-hide"></div>
+            <div data-r="hcpu" class="ct-acc-num ct-acc-hide"></div>
+            <div data-r="hup" class="ct-acc-num ct-acc-hide"></div>
+            <div style="display:flex;gap:6px" onclick="event.stopPropagation()">
+              <button data-r="freezeBtn" class="btn-outline" style="padding:4px 9px;font-size:11px"></button>
+              <button class="btn-outline" style="padding:4px 9px;font-size:11px;color:var(--fail);background:var(--fail-soft)" onclick="requestKill(${pid})">Kill</button>
+            </div>
+            <div class="ct-acc-chev">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="ct-acc-body">
+            <div class="ct-top">
+              <div class="ct-orb-box">
+                <canvas data-orb="ct-${pid}"></canvas>
+              </div>
+              <div>
+                <div class="ct-kpis" style="border-top:none;padding-top:0">
+                  <div class="ct-kpi"><div data-r="klblMem" class="k-lbl"></div><div data-r="kMem" class="k-val"></div></div>
+                  <div class="ct-kpi"><div class="k-lbl">Peak RAM</div><div data-r="kPeak" class="k-val"></div></div>
+                  <div class="ct-kpi"><div class="k-lbl">PIDs / Strands</div><div data-r="kPids" class="k-val"></div></div>
+                  <div class="ct-kpi"><div class="k-lbl">CPU · Throttled</div><div data-r="kCpu" class="k-val"></div></div>
+                </div>
+                <div data-r="mstack" class="mem-stack">
+                  <span data-r="manon" style="background:var(--cyan)"></span>
+                  <span data-r="mkern" style="background:var(--lime)"></span>
+                  <span data-r="mfile" style="background:var(--text-soft);opacity:0.55"></span>
+                </div>
+                <div class="ct-meta-row">
+                  <span data-r="mtxt"></span>
+                  <div class="ns-chips">
+                    <span class="ns-chip ${ns.net ? "on" : ""}">NET</span>
+                    <span class="ns-chip ${ns.ipc ? "on" : ""}">IPC</span>
+                    <span class="ns-chip ${ns.cgroup ? "on" : ""}">CGROUP</span>
+                    <span class="ns-chip on">PID</span>
+                    <span class="ns-chip on">MNT</span>
+                    <span class="ns-chip on">UTS</span>
+                    <span class="ns-chip on">USER</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="ct-spark-wrap">
+              <div class="ct-log-head">
+                <span>Live Telemetry · <span style="color:var(--cyan)">RAM solid</span> · <span style="color:var(--lime)">CPU dashed</span></span>
+                <span>${esc(st.payload || "")}</span>
+              </div>
+              <canvas class="ct-spark" data-spark="${pid}"></canvas>
+              <div class="ct-log-head" style="margin-top:4px">
+                <span data-r="loglbl"></span>
+                <button data-r="copyBtn" class="btn-outline" style="padding:2px 8px;font-size:10px;display:none" onclick="copyLogTail(${pid}, this)">Copy Tail</button>
+              </div>
+              <pre data-r="logpre" class="console" style="min-height:64px;max-height:170px;display:none"></pre>
+              <div data-r="logempty" style="font-size:12px;color:var(--dim);padding:6px 0">No teed output lines captured yet.</div>
+            </div>
+          </div>`;
+        return card;
+      },
+      (card, { pid, c }) => {
+        const { st, meta, mode, gCol, bCls, label, pct } = statusMeta(c);
+        const isOpen = cts.length === 1 || expandedPIDs.has(pid);
+        card.className = `ct-card ${mode}${isOpen ? " open" : ""}`;
+        const dot = card.querySelector('[data-r="dot"]');
+        dot.className = `status-dot${mode === "frozen" ? "" : " on"}`;
+        dot.style.background = gCol;
+        const badge = card.querySelector('[data-r="badge"]');
+        badge.className = `badge ${bCls}`;
+        setTxt(badge, label);
+        setTxt(card.querySelector('[data-r="hram"]'), `${fmtBytes(c.MemCurrent)} / ${fmtBytes(c.MemMax)} (${pct}%)`);
+        const hbar = card.querySelector('[data-r="hbar"]');
+        hbar.style.width = `${pct}%`;
+        hbar.style.background = gCol;
+        setTxt(card.querySelector('[data-r="hpids"]'), `${c.PIDsCurrent}/${c.PIDsMax} PIDs`);
+        setTxt(card.querySelector('[data-r="hcpu"]'), `${((c.CPUUsageUsec || 0) / 1000).toFixed(0)} ms`);
+        setTxt(card.querySelector('[data-r="hup"]'), fmtUptime(st.started_at));
+        const fBtn = card.querySelector('[data-r="freezeBtn"]');
+        setTxt(fBtn, c.Frozen ? "▸" : "||");
+        fBtn.onclick = () => ctAction(pid, c.Frozen ? "resume" : "freeze");
+
+        const memRatio = c.MemMax > 0 ? Math.min(1, c.MemCurrent / c.MemMax) : 0;
+        const totMS = Math.max(1, (c.MemAnon || 0) + (c.MemKernel || 0) + (c.MemFile || 0));
+        const anonPct = ((c.MemAnon || 0) / totMS) * 100;
+        const kernPct = ((c.MemKernel || 0) / totMS) * 100;
+        const filePct = Math.max(0, 100 - anonPct - kernPct);
+        const threads = Math.max(1, Math.min(96, c.PIDsCurrent || 1));
+
+        const orb = card.querySelector("canvas[data-orb]");
+        orb.dataset.mode = mode;
+        orb.dataset.threads = String(threads);
+        orb.dataset.memRatio = memRatio.toFixed(3);
+        orb.dataset.cpuRate = meta.cpuRate.toFixed(3);
+        orb.dataset.anonFrac = (anonPct / 100).toFixed(3);
+        orb.dataset.kernelFrac = (kernPct / 100).toFixed(3);
+
+        setTxt(card.querySelector('[data-r="klblMem"]'), `Memory (${pct}%)`);
+        setTxt(card.querySelector('[data-r="kMem"]'), `${fmtBytes(c.MemCurrent)} / ${fmtBytes(c.MemMax)}`);
+        setTxt(card.querySelector('[data-r="kPeak"]'), fmtBytes(c.MemPeak));
+        setTxt(card.querySelector('[data-r="kPids"]'), `${c.PIDsCurrent} / ${c.PIDsMax}`);
+        setTxt(card.querySelector('[data-r="kCpu"]'), `${((c.CPUUsageUsec || 0) / 1000).toFixed(0)}ms · ${c.CPUThrottled || 0}x`);
+        card.querySelector('[data-r="manon"]').style.width = `${anonPct.toFixed(1)}%`;
+        card.querySelector('[data-r="mkern"]').style.width = `${kernPct.toFixed(1)}%`;
+        card.querySelector('[data-r="mfile"]').style.width = `${filePct.toFixed(1)}%`;
+        setTxt(card.querySelector('[data-r="mtxt"]'), `anon ${fmtBytes(c.MemAnon)} · kernel ${fmtBytes(c.MemKernel)} · cache ${fmtBytes(c.MemFile)}`);
+
+        const lines = c.log_tail || [];
+        const tail = lines.join("\n");
+        latestLogTailMap.set(pid, tail);
+        setTxt(card.querySelector('[data-r="loglbl"]'), `Output Log Tail (${lines.length} line${lines.length === 1 ? "" : "s"})`);
+        const copyBtn = card.querySelector('[data-r="copyBtn"]');
+        const logPre = card.querySelector('[data-r="logpre"]');
+        const logEmpty = card.querySelector('[data-r="logempty"]');
+        copyBtn.style.display = tail ? "" : "none";
+        logPre.style.display = tail ? "" : "none";
+        logEmpty.style.display = tail ? "none" : "";
+        if (tail) setTxt(logPre, tail);
+      }
+    );
+  }
+  } // end activeView === "containers"
+
+  // Right Rail: Runtime Trace timeline
+  // Every start and ending, newest first. Starts are remembered after a container exits.
+  cts.forEach(c => startsSeen.set(`${c.State.pid}|${c.State.started_at}`, c.State));
+  while (startsSeen.size > TRACE_ROWS) startsSeen.delete(startsSeen.keys().next().value);
+  let traces = [...crashes, ...(lastSnap.endings || [])].map(e => ({
+    cls: "",
+    type: e.failure_reason,
+    at: Date.parse(e.timestamp),
+    color: e.failure_reason === "MANUAL_KILL" ? "var(--fail)" : ENDING_COLORS[e.failure_reason],
+    text: `${ENDING_LABELS[e.failure_reason] || e.failure_reason}${e.container_pid ? ` · PID ${e.container_pid}` : ""}`,
+  }));
+  startsSeen.forEach(s => traces.push({ cls: "active", type: "STARTED", at: Date.parse(s.started_at), text: `Started · PID ${s.pid} (${s.image})` }));
+  const only = $("traceFilter").value; // "" means all
+  if (only) traces = traces.filter(tr => tr.type === only); // filter before trimming
+  traces.sort((a, b) => b.at - a.at);
+  traces.splice(TRACE_ROWS);
+  traces.forEach(tr => { tr.time = hhmm(tr.at); });
+  if (!only && heroItem && (heroItem.log_tail || []).length) {
+    heroItem.log_tail.slice(-3).reverse().forEach(ln => {
+      traces.push({ cls: "", time: hhmm(), text: ln });
+    });
+  }
+  if (only && !traces.length) {
+    traces.push({ cls: "", time: hhmm(), text: "No matching events yet" });
+  } else if (!traces.length) {
+    traces.push({ cls: "active", time: hhmm(), text: "Engine healthy — awaiting container" });
+    traces.push({ cls: "", time: hhmm(), text: `Security profile: ${h.apparmor_label && h.apparmor_label !== "unavailable" ? "active" : "standard"}` });
+    traces.push({ cls: "", time: hhmm(), text: `Runtime ready · ${h.mode || "rootless"}` });
+  }
+  $("traceList").innerHTML = traces.map(tr => `
+    <div class="trace-row ${tr.cls}">
+      <span class="trace-time">${esc(tr.time)}</span>
+      <div class="trace-item" title="${esc(tr.text)}"${tr.color ? ` style="color:${tr.color};border-left:2px solid ${tr.color}"` : ""}>${esc(tr.text)}</div>
+    </div>`).join("");
+
+  // Right Rail: Memory Snapshot
+  if (heroItem) {
+    $("snapTitle").textContent = `PID ${heroItem.State.pid} · ${heroItem.State.image.toUpperCase()}`;
+    $("snapDesc").innerHTML = `anon <strong>${fmtBytes(heroItem.MemAnon)}</strong> · file <strong>${fmtBytes(heroItem.MemFile)}</strong><br>kernel <strong>${fmtBytes(heroItem.MemKernel)}</strong> · peak <strong>${fmtBytes(heroItem.MemPeak)}</strong>`;
+  } else {
+    $("snapTitle").textContent = "SYSTEM SUMMARY";
+    $("snapDesc").innerHTML = `Runtime <strong>${esc(h.mode || "rootless")}</strong> · max <strong>${h.max_concurrent || 4}</strong> API slots<br><strong>${crashes.length}</strong> post-mortem report(s) stored`;
+  }
+}
+
+/* ── Images Loader (Enhanced Cache Bar & Quick-Launch) ──────────── */
+const IMG_SAMPLES = {
+  python: { file: "script.py", code: 'print("Hello from Silo Python!")' },
+  node: { file: "index.js", code: 'console.log("Hello from Silo Node!")' },
+  alpine: { file: "run.sh", code: 'echo "Hello from Alpine!"\nuname -a' },
+  debian: { file: "run.bash", code: 'echo "Hello from Debian Bash!"\nbash --version | head -n 1' },
+  ruby: { file: "app.rb", code: 'puts "Hello from Ruby!"' },
+  perl: { file: "app.pl", code: 'print "Hello from Perl!\\n";' },
+  php: { file: "index.php", code: '<?php echo "Hello from PHP!\\n";' },
+};
+
+function useImageInRunner(name) {
+  $("img").value = name;
+  const s = IMG_SAMPLES[name];
+  if (s) {
+    $("code").value = s.code;
+    $("editorFileLabel").textContent = s.file;
+  }
+  switchView("runner");
+}
+
+async function loadImages() {
+  try {
+    const res = await fetch("/api/images", { headers: authHeaders() });
+    if (!res.ok) return;
+    const imgs = await res.json();
+    const cached = imgs.filter(i => i.cached);
+    const totalSz = cached.reduce((a, i) => a + (i.size_bytes || 0), 0);
+    const segColors = ["var(--cyan)", "var(--lime)", "#7f8aa8", "#6f9a88", "#b39762", "#b37b74", "#7e8691"];
+    $("imgSummary").textContent = `${cached.length}/${imgs.length} cached · ${fmtBytes(totalSz)}`;
+    $("imgCacheStats").textContent = `${cached.length} ready offline · ${fmtBytes(totalSz)} on disk`;
+    $("imgDiskBar").innerHTML = cached.length
+      ? cached.map((im, i) => {
+          const w = totalSz > 0 ? Math.max(4, (im.size_bytes / totalSz) * 100) : 0;
+          return `<span style="width:${w.toFixed(1)}%;background:${segColors[i % segColors.length]}" title="${esc(im.name)}: ${fmtBytes(im.size_bytes)}"></span>`;
+        }).join("")
+      : `<span style="width:100%;background:var(--tick-off)"></span>`;
+
+    $("imgGrid").innerHTML = imgs.map(im => `
+      <div class="img-card ${im.cached ? "cached" : ""}">
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+            <strong style="font-size:18px;font-weight:700;letter-spacing:-0.02em;color:var(--text)">${esc(im.name)}</strong>
+            <span class="badge ${im.cached ? "cyan" : ""}"><i class="status-dot ${im.cached ? "on" : ""}"></i>${im.cached ? "CACHED" : "ON DEMAND"}</span>
+          </div>
+          <div style="font-size:13px;color:var(--muted);line-height:1.48;min-height:40px">${esc(im.description)}</div>
+        </div>
+        <div class="img-card-stats">
+          <div><div class="lbl">Source</div><div class="val">${esc(im.type)}</div></div>
+          <div><div class="lbl">Version</div><div class="val">${esc(im.version || "latest")}</div></div>
+          <div><div class="lbl">Size</div><div class="val">${im.cached ? fmtBytes(im.size_bytes) : "—"}</div></div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <span style="font-size:11.5px;color:var(--dim);font-weight:600">${im.cached ? "Instant boot ready" : "Pulls on first run"}</span>
+          <button class="btn-outline" style="font-weight:600" onclick="useImageInRunner('${esc(im.name)}')">Use in Runner →</button>
+        </div>
+      </div>`).join("");
+  } catch (_) {}
+}
+
+/* ── Runner (Presets, Editor Chrome, Copy & Rich History) ───────── */
+const RUN_PRESETS = {
+  "py-hello": { img: "python", mem: "64m", pids: "32", cpus: "1", timeout: "5s", code: 'import platform\nprint("Hello from Silo sandbox!")\nprint("Python:", platform.python_version())' },
+  "py-mem": { img: "python", mem: "64m", pids: "32", cpus: "1", timeout: "15s", code: 'import time\nprint("Allocating 52 MiB to trigger pressure glow...")\nbuf = bytearray(52 * 1024 * 1024)\nfor i in range(0, len(buf), 4096): buf[i] = 1\ntime.sleep(10)\nprint("Done holding memory.")' },
+  "py-cpu": { img: "python", mem: "64m", pids: "32", cpus: "0.15", timeout: "12s", code: 'import time\nprint("Throttled CPU burn (0.15 core quota)...")\nend = time.time() + 10\nn = 0\nwhile time.time() < end:\n    n += 1\nprint("Iterations:", n)' },
+  "sh-pids": { img: "alpine", mem: "32m", pids: "24", cpus: "1", timeout: "12s", code: 'echo "Spawning 5 parallel sleep processes (watch orb strands)..."\nsleep 9 &\nsleep 9 &\nsleep 9 &\nsleep 9 &\nwait\necho "All children exited."' },
+  "node-json": { img: "node", mem: "96m", pids: "32", cpus: "1", timeout: "5s", code: 'const info = { runtime: "silo", node: process.version, pid: process.pid, arch: process.arch };\nconsole.log(JSON.stringify(info, null, 2));' },
+  "alpine-sh": { img: "alpine", mem: "32m", pids: "16", cpus: "1", timeout: "5s", code: 'echo "User: $(id)"\necho "Host: $(hostname)"\nls -la /' },
+};
+
+document.querySelectorAll(".preset-chip").forEach(btn => btn.addEventListener("click", () => {
+  const p = RUN_PRESETS[btn.dataset.preset];
+  if (!p) return;
+  $("img").value = p.img;
+  $("mem").value = p.mem;
+  $("pids").value = p.pids;
+  $("cpus").value = p.cpus;
+  $("timeout").value = p.timeout;
+  $("code").value = p.code;
+  $("editorFileLabel").textContent = (IMG_SAMPLES[p.img] && IMG_SAMPLES[p.img].file) || "script";
+}));
+
+$("copyOutBtn").addEventListener("click", () => {
+  const txt = $("consoleOut").textContent || "";
+  navigator.clipboard.writeText(txt).then(() => {
+    const b = $("copyOutBtn");
+    b.textContent = "Copied!";
+    setTimeout(() => b.textContent = "Copy", 1200);
+  }).catch(() => {});
+});
+
+function renderConsoleTab() {
+  const el = $("consoleOut");
+  if (activeOutTab === "stdout") el.textContent = lastRunResult.stdout || "(empty stdout)";
+  else if (activeOutTab === "stderr") el.textContent = lastRunResult.stderr || "(empty stderr)";
+  else el.textContent = lastRunResult.crash_report ? JSON.stringify(lastRunResult.crash_report, null, 2) : "(no crash report generated)";
+}
+document.querySelectorAll(".out-tab").forEach(b => b.addEventListener("click", () => {
+  activeOutTab = b.dataset.out;
+  document.querySelectorAll(".out-tab").forEach(x => x.classList.toggle("active", x === b));
+  renderConsoleTab();
+}));
+
+$("img").addEventListener("change", () => {
+  const s = IMG_SAMPLES[$("img").value];
+  if (s) {
+    $("code").value = s.code;
+    $("editorFileLabel").textContent = s.file;
+  }
+});
+
+async function executeRun() {
+  const btn = $("runBtn");
+  btn.disabled = true;
+  $("runMeta").textContent = "running...";
+  $("runMeta").className = "badge cyan";
+  $("runStats").innerHTML = `<span>Booting isolated <strong>${esc($("img").value)}</strong> container · mem ${esc($("mem").value)} · timeout ${esc($("timeout").value)}</span>`;
+  try {
+    const res = await fetch("/api/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaders() },
+      body: JSON.stringify({
+        image: $("img").value,
+        code: $("code").value,
+        memory: $("mem").value,
+        pids: $("pids").value,
+        cpus: Number($("cpus").value || 0),
+        timeout: $("timeout").value,
+        stdin: $("stdin").value,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      $("runMeta").textContent = `HTTP ${res.status}`;
+      $("runMeta").className = "badge fail";
+      $("runStats").innerHTML = `<span style="color:var(--fail)">Execution rejected (${res.status})</span>`;
+      lastRunResult = { stdout: "", stderr: data.error || "request failed", crash_report: null };
+      activeOutTab = "stderr";
+    } else {
+      lastRunResult = data;
+      $("runMeta").textContent = `exit ${data.exit_code} · ${data.duration_ms}ms`;
+      $("runMeta").className = data.exit_code === 0 ? "badge lime" : "badge fail";
+      $("runStats").innerHTML = `<span>Image <strong>${esc(data.image)}</strong></span><span>·</span><span>Duration <strong>${data.duration_ms} ms</strong></span><span>·</span><span>Exit <strong style="color:${data.exit_code === 0 ? "var(--lime)" : "var(--fail)"}">${data.exit_code}</strong></span>${data.crash_report ? `<span>·</span><span style="color:var(--fail)">${esc(data.crash_report.failure_reason || "CRASH")}</span>` : ""}`;
+      activeOutTab = data.crash_report ? "crash" : (data.stdout ? "stdout" : "stderr");
+      runHistory.unshift({ image: data.image, exit_code: data.exit_code, ms: data.duration_ms, ts: new Date().toISOString() });
+      runHistory = runHistory.slice(0, 6);
+      $("runHistory").innerHTML = runHistory.map(r => `
+        <div class="run-hist-item">
+          <span><i class="status-dot ${r.exit_code === 0 ? "on" : ""}" style="${r.exit_code === 0 ? "" : "background:var(--fail)"}"></i>${esc(r.image)} <span style="color:var(--dim);font-weight:500;margin-left:6px">${esc(hhmm(r.ts))}</span></span>
+          <span class="badge ${r.exit_code === 0 ? "cyan" : "fail"}">exit ${r.exit_code} · ${r.ms}ms</span>
+        </div>`).join("");
+    }
+    document.querySelectorAll(".out-tab").forEach(x => x.classList.toggle("active", x.dataset.out === activeOutTab));
+    renderConsoleTab();
+  } catch (err) {
+    $("runMeta").textContent = "network error";
+    $("runMeta").className = "badge fail";
+    $("consoleOut").textContent = String(err);
+  } finally {
+    btn.disabled = false;
+  }
+}
+$("runBtn").addEventListener("click", executeRun);
+$("code").addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); executeRun(); }
+});
+
+$("clearCrashes").addEventListener("click", async () => {
+  await fetch("/api/crashes", { method: "DELETE", headers: authHeaders() });
+});
+$("exportSnap").addEventListener("click", () => {
+  const blob = new Blob([JSON.stringify(lastSnap, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `silo-snapshot-${Date.now()}.json`;
+  a.click();
+});
+$("refreshBtn").addEventListener("click", async () => {
+  const res = await fetch("/api/containers", { headers: authHeaders() });
+  if (res.ok) renderSnapshot({ ...lastSnap, containers: await res.json() });
+});
+
+/* ── SSE Connection ─────────────────────────────────────────────── */
+function connectSSE() {
+  if (es) es.close();
+  const t = tokenEl.value.trim();
+  const url = t ? `/api/stream?token=${encodeURIComponent(t)}` : "/api/stream";
+  es = new EventSource(url);
+  es.onopen = () => {
+    $("sseDot").className = "auth-dot live";
+    $("connMeta").textContent = "SSE: connected (live)";
+  };
+  es.onerror = () => {
+    $("sseDot").className = "auth-dot";
+    $("connMeta").textContent = "SSE: disconnected / check token";
+  };
+  es.onmessage = (ev) => {
+    try {
+      const snap = JSON.parse(ev.data);
+      noteEndings(snap);
+      renderSnapshot(snap);
+    } catch (_) {}
+  };
+}
+tokenEl.addEventListener("change", () => {
+  sessionStorage.setItem("silo_token", tokenEl.value.trim());
+  connectSSE();
+});
+
+renderUsageChart(memHistory);
+connectSSE();
+</script>
+</body>
+</html>

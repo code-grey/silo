@@ -20,6 +20,7 @@ func usage(exitCode int) {
 	fmt.Println("Commands:")
 	fmt.Println("  run [flags] <payload> [args...]   Run a command, binary, or script inside an isolated container")
 	fmt.Println("  ps [-q]                           List currently running Silo containers")
+	fmt.Println("  serve [flags]                     Start headless REST + SSE API server with web console")
 	fmt.Println("  mon                               Launch the live interactive TUI container & cgroups monitor")
 	fmt.Println("  images                            List all locally cached and synthesized container images")
 	fmt.Println("  purge [flags]                     Reclaim disk space by cleaning cached images and stale layers")
@@ -113,6 +114,10 @@ func main() {
 
 	case "ps":
 		os.Exit(runPS(args))
+
+	case "serve":
+		ensureUserScope()
+		os.Exit(runServe(args))
 
 	case "mon", "top":
 		os.Exit(runMon(args))
