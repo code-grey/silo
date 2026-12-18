@@ -16,7 +16,7 @@ import (
 
 const (
 	monTickInterval = 250 * time.Millisecond
-	maxHistoryPts   = 44
+	maxHistoryPts   = 160 // two samples per cell; fills charts up to 80 cells wide
 )
 
 type monTickMsg time.Time
@@ -36,8 +36,10 @@ type cpuSample struct {
 	at        time.Time
 }
 
+// Navbar tabs; m.focus is the one shown in the main viewport.
 const (
 	focusContainers = iota
+	focusResources
 	focusFS
 	focusCrashes
 )
@@ -81,6 +83,8 @@ type monModel struct {
 	alertUntil          time.Time
 	crashIdx            int
 	focus               int
+	navFocused          bool
+	sidebarHidden       bool
 	fsRelPath           string
 	fsCursor            int
 	fsUpperOnly         bool
@@ -169,16 +173,16 @@ func (m *monModel) cachedLogTail(logPath string, maxLines int) []string {
 	if m.logCache == nil {
 		m.logCache = make(map[string]logTailCache)
 	}
-	if cached, ok := m.logCache[logPath]; ok && cached.size == info.Size() && cached.modNano == info.ModTime().UnixNano() {
-		return cached.lines
+	cached, ok := m.logCache[logPath]
+	if !ok || cached.size != info.Size() || cached.modNano != info.ModTime().UnixNano() {
+		// Cache the whole read window: callers ask for different line counts.
+		cached = logTailCache{size: info.Size(), modNano: info.ModTime().UnixNano(), lines: readLogTail(logPath, 0)}
+		m.logCache[logPath] = cached
 	}
-	lines := readLogTail(logPath, maxLines)
-	m.logCache[logPath] = logTailCache{
-		size:    info.Size(),
-		modNano: info.ModTime().UnixNano(),
-		lines:   lines,
+	if maxLines > 0 && len(cached.lines) > maxLines {
+		return cached.lines[len(cached.lines)-maxLines:]
 	}
-	return lines
+	return cached.lines
 }
 
 func tickMonCmd() tea.Cmd {
@@ -532,7 +536,38 @@ func (m *monModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
+		if m.navFocused {
+			switch key {
+			case "left", "h":
+				m.focus = (m.focus + tabCount - 1) % tabCount
+				return m, nil
+			case "right", "l":
+				m.focus = (m.focus + 1) % tabCount
+				return m, nil
+			case "enter", "down", "j", "esc":
+				m.navFocused = false
+				return m, nil
+			}
+		}
+
 		switch key {
+		case "esc":
+			m.navFocused = true
+			return m, nil
+		case "1", "2", "3", "4":
+			m.focus = int(key[0] - '1')
+			m.navFocused = false
+			return m, nil
+		case "s":
+			m.sidebarHidden = !m.sidebarHidden
+			if !m.sidebarHidden && m.width < sidebarMinWidth {
+				m.statusMsg = fmt.Sprintf("Sidebar needs a terminal at least %d columns wide", sidebarMinWidth)
+			}
+			return m, nil
+		case "shift+tab":
+			m.focus = (m.focus + tabCount - 1) % tabCount
+			m.navFocused = false
+			return m, nil
 		case "q", "ctrl+c":
 			return m, tea.Quit
 		case "Q":
@@ -545,9 +580,11 @@ func (m *monModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.showHelp = !m.showHelp
 			return m, nil
 		case "tab":
-			m.focus = (m.focus + 1) % 3
+			m.focus = (m.focus + 1) % tabCount
+			m.navFocused = false
 			return m, nil
 		case "f":
+			m.navFocused = false
 			m.focus = focusFS
 			m.refreshFSEntries()
 			return m, nil
@@ -588,7 +625,7 @@ func (m *monModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "j", "down":
 			switch m.focus {
-			case focusContainers:
+			case focusContainers, focusResources:
 				if len(m.containers) > 0 {
 					m.selectedIdx = minInt(m.selectedIdx+1, len(m.containers)-1)
 					m.selectedPID = m.containers[m.selectedIdx].State.PID
@@ -607,8 +644,21 @@ func (m *monModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case "k", "up":
+			atTop := false
 			switch m.focus {
-			case focusContainers:
+			case focusContainers, focusResources:
+				atTop = m.selectedIdx == 0
+			case focusFS:
+				atTop = m.fsCursor == 0
+			case focusCrashes:
+				atTop = m.crashIdx == 0
+			}
+			if atTop {
+				m.navFocused = true
+				return m, nil
+			}
+			switch m.focus {
+			case focusContainers, focusResources:
 				if len(m.containers) > 0 {
 					m.selectedIdx = maxInt(0, m.selectedIdx-1)
 					m.selectedPID = m.containers[m.selectedIdx].State.PID
@@ -732,10 +782,13 @@ func renderBrailleChart(samples []float64, width, height int, maxVal float64, co
 
 	leftBits := [4]rune{0x01, 0x02, 0x04, 0x40}
 	rightBits := [4]rune{0x08, 0x10, 0x20, 0x80}
-	st := lipgloss.NewStyle().Foreground(lipgloss.Color(color))
-
 	lines := make([]string, height)
 	for r := 0; r < height; r++ {
+		rowColor := color
+		if rowColor == "" { // colour by height, matching the bar key
+			rowColor = ratioColor(float64(height-r) / float64(height))
+		}
+		st := lipgloss.NewStyle().Foreground(lipgloss.Color(rowColor))
 		var rowRunes strings.Builder
 		for c := 0; c < width; c++ {
 			lDots := series[c*2]
@@ -872,7 +925,6 @@ func (m *monModel) View() tea.View {
 	warnStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("214")).Bold(true)
 	dangerStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("196")).Bold(true)
 	okStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("42")).Bold(true)
-	anonStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("205"))
 	cacheStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("45"))
 
 	paneBorder := func(active bool) lipgloss.Style {
@@ -893,7 +945,10 @@ func (m *monModel) View() tea.View {
 		moodSt.Render(face+" "+quip) +
 		mutedStyle.Render(fmt.Sprintf(" | Linux %s | %s", m.host.Kernel, m.host.Mode))
 	clockStr := accentStyle.Render(m.now.Format("2006-01-02 15:04:05 MST "))
-	padGap := maxInt(1, w-lipgloss.Width(headerLeft)-lipgloss.Width(clockStr)-2)
+	// The box holds w-4 columns (border and width margin). Trim the left side, never the clock.
+	inner := w - 4
+	headerLeft = lipgloss.NewStyle().MaxWidth(inner - lipgloss.Width(clockStr) - 1).Render(headerLeft)
+	padGap := maxInt(1, inner-lipgloss.Width(headerLeft)-lipgloss.Width(clockStr))
 	headerLine := lipgloss.NewStyle().MaxWidth(w - 4).Render(headerLeft + strings.Repeat(" ", padGap) + clockStr)
 	headerColor, alertColor := "39", "196"
 	alerting := m.now.Before(m.alertUntil)
@@ -915,22 +970,24 @@ func (m *monModel) View() tea.View {
 		Width(w - 2).
 		Render(headerLine)
 
-	// Asymmetric column split (37% / 63% top, 54% / 46% mid)
-	wide := w >= 96
-	topLeftW, topRightW := w-2, w-2
-	midLeftW, midRightW := w-2, w-2
-	if wide {
-		usable := w - 4
-		topLeftW = (usable * 37) / 100
-		topRightW = usable - topLeftW
-		midLeftW = (usable * 54) / 100
-		midRightW = usable - midLeftW
+	// Viewport size: everything below the header and navbar, minus the optional sidebar.
+	bodyW := w - 2
+	bodyH := maxInt(m.height, 24) - 6 // header 3, navbar 1, footer up to 2
+	sideW := 0
+	if !m.sidebarHidden && w >= sidebarMinWidth {
+		sideW = sidebarWidth
 	}
+	// Tiling layout: the focused section is the large window, the other three are widgets.
+	stackW := maxInt(28, minInt(56, (bodyW-sideW)/3))
+	mainW := bodyW - sideW - stackW
+	topLeftW, topRightW, midLeftW, midRightW := mainW, mainW, mainW, mainW
+	detailH := minInt(14, bodyH/2) // lower detail pane on Containers and Crashes
+	listH := bodyH - detailH
 
 	// 2. Top-Left (37%): Active Containers + Quirky Host Card
 	var listLines []string
 	focusTag := ""
-	if m.focus == focusContainers {
+	if m.focus == focusContainers && !m.navFocused {
 		focusTag = okStyle.Render(" [FOCUSED]")
 	}
 	listLines = append(listLines, accentStyle.Render(fmt.Sprintf("CONTAINERS (%d)", len(m.containers)))+focusTag)
@@ -944,8 +1001,9 @@ func (m *monModel) View() tea.View {
 			mutedStyle.Render("  AppArmor      : "+truncateRunes(m.host.AppArmor, maxInt(8, topLeftW-20))),
 		)
 	} else {
-		first := maxInt(0, m.selectedIdx-4)
-		for i := first; i < minInt(len(m.containers), first+5); i++ {
+		rows := listH - 3
+		first := maxInt(0, m.selectedIdx-(rows-1))
+		for i := first; i < minInt(len(m.containers), first+rows); i++ {
 			c := m.containers[i]
 			cursor := "  "
 			if i == m.selectedIdx {
@@ -970,94 +1028,15 @@ func (m *monModel) View() tea.View {
 			)
 		}
 	}
-	containersPane := paneBorder(m.focus == focusContainers).
-		Width(topLeftW).Height(10).
-		Render(strings.Join(listLines, "\n"))
+	containersPane := fitPane(paneBorder(!m.navFocused), listLines, topLeftW, listH)
 
-	// 3. Top-Right (63%): Resource Progress Bars + Braille Matrix Charts + Segmented Memory Bar
-	var gaugeLines []string
-	chartW := maxInt(14, minInt(22, (topRightW-16)/2))
-	barW := maxInt(10, minInt(24, topRightW-38))
-
-	if len(m.containers) > 0 && m.selectedIdx < len(m.containers) {
-		c := m.containers[m.selectedIdx]
-		memRatio := 0.0
-		if c.MemMax > 0 {
-			memRatio = float64(c.MemCurrent) / float64(c.MemMax)
-		}
-		pidsRatio := 0.0
-		if c.PIDsMax > 0 {
-			pidsRatio = float64(c.PIDsCurrent) / float64(c.PIDsMax)
-		}
-		cpuPct := m.cpuPercent[c.State.PID]
-		cpuScale := 100.0
-		if c.State.CPUsLimit > 0 {
-			cpuScale = c.State.CPUsLimit * 100.0
-		}
-		cpuRatio := cpuPct / cpuScale
-
-		gaugeLines = append(gaugeLines,
-			accentStyle.Render(fmt.Sprintf("TELEMETRY :: PID %d (%s)", c.State.PID, c.State.Image)),
-			fmt.Sprintf("RAM  %s %s/%s (Peak %s)", renderProgressBar(memRatio, barW, ratioColor(memRatio)),
-				formatBytes(c.MemCurrent), formatBytes(c.MemMax), formatBytes(c.MemPeak)),
-			fmt.Sprintf("CPU  %s %5.1f%% | Thr %dx | PIDs %s %d/%s",
-				renderProgressBar(cpuRatio, maxInt(8, barW/2), ratioColor(cpuRatio)), cpuPct, c.CPUThrottled,
-				renderProgressBar(pidsRatio, 6, ratioColor(pidsRatio)), c.PIDsCurrent, c.State.PIDsLimit),
-		)
-
-		cpuChart := renderBrailleChart(m.cpuHistory[c.State.PID], chartW, 3, cpuScale, "39")
-		memChart := renderBrailleChart(m.memHistory[c.State.PID], chartW, 3, 100.0, "205")
-		gaugeLines = append(gaugeLines,
-			mutedStyle.Render(fmt.Sprintf("CPU Matrix (%s)%sRAM Matrix (%s)",
-				strings.Repeat("─", maxInt(2, chartW-12)), "  ", strings.Repeat("─", maxInt(2, chartW-12)))),
-		)
-		for i := 0; i < 3; i++ {
-			gaugeLines = append(gaugeLines, cpuChart[i]+"  "+memChart[i])
-		}
-
-		segBar, donut := renderSegmentedMemBar(c.MemAnon, c.MemFile, c.MemKernel, c.MemMax, maxInt(12, topRightW-46))
-		gaugeLines = append(gaugeLines,
-			fmt.Sprintf("MEM MIX %s %s  %s %s %s",
-				segBar, donut,
-				anonStyle.Render("■Anon:"+formatBytes(c.MemAnon)),
-				cacheStyle.Render("▓Cache:"+formatBytes(c.MemFile)),
-				warnStyle.Render("▒Kern:"+formatBytes(c.MemKernel))),
-		)
-	} else {
-		// Idle host cgroup slice telemetry so charts remain vibrant and responsive!
-		gaugeLines = append(gaugeLines,
-			accentStyle.Render("HOST CGROUP SLICE TELEMETRY (IDLE MONITOR)"),
-			mutedStyle.Render(fmt.Sprintf("Slice RAM: %s  |  CPU: %5.1f%%  |  Cached Images: %d (%s)",
-				formatBytes(m.hostMemCur), m.hostCPUPct, m.host.Images, formatBytes(m.host.ImgBytes))),
-		)
-		cpuChart := renderBrailleChart(m.hostCPUHist, chartW, 3, 100.0, "42")
-		memChart := renderBrailleChart(m.hostMemHist, chartW, 3, math.Max(128.0, float64(m.hostMemCur)/(1024*1024)*1.5), "45")
-		gaugeLines = append(gaugeLines,
-			mutedStyle.Render(fmt.Sprintf("Host CPU%% Matrix%sHost RAM Matrix", strings.Repeat(" ", maxInt(2, chartW-14)))),
-		)
-		for i := 0; i < 3; i++ {
-			gaugeLines = append(gaugeLines, cpuChart[i]+"  "+memChart[i])
-		}
-		segBar, donut := renderSegmentedMemBar(m.hostMemAnon, m.hostMemFile, m.hostMemKernel, maxInt64(m.hostMemCur*2, 1), maxInt(12, topRightW-46))
-		gaugeLines = append(gaugeLines,
-			fmt.Sprintf("SLICE %s %s  %s %s %s",
-				segBar, donut,
-				anonStyle.Render("■Anon:"+formatBytes(m.hostMemAnon)),
-				cacheStyle.Render("▓Cache:"+formatBytes(m.hostMemFile)),
-				warnStyle.Render("▒Kern:"+formatBytes(m.hostMemKernel))),
-		)
-	}
-	for idx := range gaugeLines {
-		gaugeLines[idx] = lipgloss.NewStyle().MaxWidth(topRightW - 4).Render(gaugeLines[idx])
-	}
-	gaugesPane := paneBorder(false).
-		Width(topRightW).Height(10).
-		Render(strings.Join(gaugeLines, "\n"))
+	// 3. Resources: labelled bars, charts and memory breakdown (see resources.go)
+	gaugesPane := fitPane(paneBorder(!m.navFocused), m.resourceLines(topRightW, bodyH), topRightW, bodyH)
 
 	// 4. Mid-Left (54%): Interactive OverlayFS / Rootfs Folder Explorer [f]
 	var fsLines []string
 	fsFocusTag := ""
-	if m.focus == focusFS {
+	if m.focus == focusFS && !m.navFocused {
 		fsFocusTag = okStyle.Render(" [FOCUSED]")
 	}
 	fsModeTag := cacheStyle.Render("MERGED")
@@ -1075,7 +1054,7 @@ func (m *monModel) View() tea.View {
 	if len(m.fsEntries) == 0 {
 		fsLines = append(fsLines, mutedStyle.Render("  (empty directory / no upper-layer modifications yet)"))
 	} else {
-		maxRows := 6
+		maxRows := bodyH - 4
 		startIdx := 0
 		if m.fsCursor >= maxRows {
 			startIdx = m.fsCursor - maxRows + 1
@@ -1110,9 +1089,7 @@ func (m *monModel) View() tea.View {
 			fsLines = append(fsLines, lipgloss.NewStyle().MaxWidth(midLeftW-4).Render(row))
 		}
 	}
-	fsPane := paneBorder(m.focus == focusFS).
-		Width(midLeftW).Height(10).
-		Render(strings.Join(fsLines, "\n"))
+	fsPane := fitPane(paneBorder(!m.navFocused), fsLines, midLeftW, bodyH)
 
 	// 5. Mid-Right (46%): Kernel Namespaces & Live Output Tail
 	var rightMidLines []string
@@ -1124,14 +1101,14 @@ func (m *monModel) View() tea.View {
 			truncateRunes(fmt.Sprintf("  mnt=%s  ipc=%s  usr=%s", c.Namespaces["mnt"], c.Namespaces["ipc"], c.Namespaces["user"]), midRightW-4),
 			mutedStyle.Render("  ── stdout/stderr tail ──"),
 		)
-		tail := m.cachedLogTail(c.State.LogPath, 4)
+		tail := m.tailWithTrace(c.State.LogPath, detailH-6)
 		if c.State.LogPath == "" {
 			rightMidLines = append(rightMidLines, mutedStyle.Render("  (interactive TTY — output on host terminal)"))
 		} else if len(tail) == 0 {
 			rightMidLines = append(rightMidLines, mutedStyle.Render("  (waiting for output...)"))
 		} else {
 			for _, ln := range tail {
-				rightMidLines = append(rightMidLines, "  "+truncateRunes(ln, midRightW-6))
+				rightMidLines = append(rightMidLines, "  "+truncateRunes(cleanLine(ln), midRightW-6))
 			}
 		}
 	} else {
@@ -1143,9 +1120,8 @@ func (m *monModel) View() tea.View {
 				mutedStyle.Render(fmt.Sprintf("  Peak %s / Limit %s | CPU %.1fms",
 					formatBytes(parseInt64Safe(cr.PeakMemoryBytes)), formatBytes(parseInt64Safe(cr.MemoryLimitBytes)), float64(cr.CPUUsageUsec)/1000.0)),
 			)
-			tail := m.cachedLogTail(cr.LogPath, 4)
-			for _, ln := range tail {
-				rightMidLines = append(rightMidLines, "  "+truncateRunes(ln, midRightW-6))
+			for _, ln := range m.tailWithTrace(cr.LogPath, detailH-5) {
+				rightMidLines = append(rightMidLines, "  "+truncateRunes(cleanLine(ln), midRightW-6))
 			}
 		} else {
 			rightMidLines = append(rightMidLines,
@@ -1155,38 +1131,25 @@ func (m *monModel) View() tea.View {
 			)
 		}
 	}
-	rightMidPane := paneBorder(false).
-		Width(midRightW).Height(10).
-		Render(strings.Join(rightMidLines, "\n"))
+	rightMidPane := fitPane(paneBorder(false), rightMidLines, midRightW, detailH)
 
 	// 6. Bottom Pane: Catastrophe & Crash Feed
 	var crashLines []string
 	crashFocusTag := ""
-	if m.focus == focusCrashes {
+	if m.focus == focusCrashes && !m.navFocused {
 		crashFocusTag = okStyle.Render(" [FOCUSED]")
 	}
-	counts := make(map[string]int)
-	for _, cr := range m.crashes {
-		counts[cr.FailureReason]++
+	title := accentStyle.Render(fmt.Sprintf("CATASTROPHE FEED (%d)", len(m.crashes))) + crashFocusTag
+	for _, entry := range crashTally(m.crashes) {
+		title += "  " + entry
 	}
-	tally := ""
-	for _, k := range []struct{ reason, label string }{
-		{"OUT_OF_MEMORY_KILL", "OOM"}, {"TIME_LIMIT_EXCEEDED", "TLE"},
-		{"PID_LIMIT_BREACHED", "PID"}, {"MANUAL_KILL", "MANUAL"},
-	} {
-		if n := counts[k.reason]; n > 0 {
-			_, color, _ := crashStyle(k.reason)
-			tally += "  " + lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(color)).Render(fmt.Sprintf("%s %d", k.label, n))
-		}
-	}
-	title := accentStyle.Render(fmt.Sprintf("CATASTROPHE FEED (%d)", len(m.crashes))) +
-		crashFocusTag + tally + mutedStyle.Render("  [Tab] cycle focus  [c] clear")
-	crashLines = append(crashLines, lipgloss.NewStyle().MaxWidth(w-6).Render(title))
+	crashLines = append(crashLines, title+mutedStyle.Render("  [c] clear"))
 	if len(m.crashes) == 0 {
 		crashLines = append(crashLines, mutedStyle.Render("  Clean slate — zero OOM, TLE, or PID limit violations recorded."))
 	} else {
-		first := maxInt(0, m.crashIdx-2)
-		for i := first; i < minInt(len(m.crashes), first+3); i++ {
+		rows := listH - 3
+		first := maxInt(0, m.crashIdx-(rows-1))
+		for i := first; i < minInt(len(m.crashes), first+rows); i++ {
 			cr := m.crashes[i]
 			cursor := "  "
 			if m.focus == focusCrashes && i == m.crashIdx {
@@ -1197,25 +1160,33 @@ func (m *monModel) View() tea.View {
 			line := fmt.Sprintf("%s%s  PID %-6d  %s  Peak %s/%s  CPU %.1fms",
 				cursor, truncateRunes(cr.Timestamp, 19), cr.ContainerPID, reasonStyled,
 				formatBytes(parseInt64Safe(cr.PeakMemoryBytes)), formatBytes(parseInt64Safe(cr.MemoryLimitBytes)), float64(cr.CPUUsageUsec)/1000.0)
-			crashLines = append(crashLines, lipgloss.NewStyle().MaxWidth(w-6).Render(line))
+			crashLines = append(crashLines, line)
 		}
 	}
-	crashStyle := paneBorder(m.focus == focusCrashes)
+	crashBorder := paneBorder(!m.navFocused)
 	if alerting {
-		crashStyle = crashStyle.BorderForeground(lipgloss.Color(alertColor))
+		crashBorder = crashBorder.BorderForeground(lipgloss.Color(alertColor))
 	}
-	crashPane := crashStyle.
-		Width(w - 2).Height(6).
-		Render(strings.Join(crashLines, "\n"))
 
-	// Compose Asymmetric Bento Grid
+	// Compose the viewport: focused window, widget stack, optional sidebar.
 	var body string
-	if wide {
-		topRow := lipgloss.JoinHorizontal(lipgloss.Top, containersPane, gaugesPane)
-		midRow := lipgloss.JoinHorizontal(lipgloss.Top, fsPane, rightMidPane)
-		body = lipgloss.JoinVertical(lipgloss.Left, topRow, midRow, crashPane)
-	} else {
-		body = lipgloss.JoinVertical(lipgloss.Left, containersPane, gaugesPane, fsPane, rightMidPane, crashPane)
+	switch m.focus {
+	case focusResources:
+		body = gaugesPane
+	case focusFS:
+		body = fsPane
+	case focusCrashes:
+		body = lipgloss.JoinVertical(lipgloss.Left, fitPane(crashBorder, crashLines, mainW, listH), rightMidPane)
+	default:
+		body = lipgloss.JoinVertical(lipgloss.Left, containersPane, rightMidPane)
+	}
+	stackBorder := "239"
+	if alerting {
+		stackBorder = alertColor
+	}
+	body = lipgloss.JoinHorizontal(lipgloss.Top, body, m.renderStack(stackW, bodyH, stackBorder))
+	if sideW > 0 {
+		body = lipgloss.JoinHorizontal(lipgloss.Top, body, m.renderSidebar(sideW, bodyH))
 	}
 
 	// 7. Contextual Footer
@@ -1230,18 +1201,18 @@ func (m *monModel) View() tea.View {
 			"[1] Shell  [2] CPU (--cpus 0.25)  [3] OOM (-m 20m)  [4] Timeout (-t 3s)  [5] CHAOS (2+3+4)  [Esc] Cancel"
 	case m.showHelp:
 		footerContent = accentStyle.Render(" KEYS: ") +
-			"[Tab] Focus  [f] FS  [u] UpperDiff  [Enter/h] Dir  [p/r] Freeze/Resume  [x] Kill  [n] Demo  [c] Clear  [q] Quit  [Q] Kill All"
+			"[1-4/Tab] Section  [Esc] Navbar  [s] Sidebar  [f] FS  [u] UpperDiff  [Enter/h] Dir  [p/r] Freeze/Resume  [x] Kill  [n] Demo  [c] Clear  [q] Quit  [Q] Kill All"
 	default:
-		keys := "[Tab] Focus  [f] FS  [u] Diff  [p/r] Freeze  [x] Kill  [n] Demo  [?] Help  [q] Quit  [Q] KillAll"
+		keys := "[1-4] Section  [Esc] Navbar  [s] Sidebar  [p/r] Freeze  [x] Kill  [n] Demo  [?] Help  [q] Quit"
 		if m.statusMsg != "" {
 			footerContent = warnStyle.Render(" "+m.statusMsg) + mutedStyle.Render(" | "+keys)
 		} else {
 			footerContent = mutedStyle.Render(" " + keys)
 		}
 	}
-	footerBar := lipgloss.NewStyle().Width(w - 2).MaxWidth(w - 2).Render(footerContent)
+	footerBar := lipgloss.NewStyle().Width(w - 2).MaxWidth(w - 2).MaxHeight(2).Render(footerContent)
 
-	fullUI := lipgloss.JoinVertical(lipgloss.Left, headerBox, body, footerBar)
+	fullUI := lipgloss.JoinVertical(lipgloss.Left, headerBox, m.renderNavbar(bodyW), body, footerBar)
 	v := tea.NewView(fullUI)
 	v.AltScreen = true
 	v.WindowTitle = "Silo Monitor (" + Version + ")"

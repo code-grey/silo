@@ -8,6 +8,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 )
 
 func TestStatePersistenceAndDeadPruning(t *testing.T) {
@@ -167,8 +168,39 @@ func TestMonModelLifecycleAndView(t *testing.T) {
 	if !v.AltScreen {
 		t.Errorf("Expected View.AltScreen = true")
 	}
-	if !strings.Contains(v.Content, "SILO://MON") || !strings.Contains(v.Content, "FS EXPLORER") {
-		t.Errorf("Expected rendered view to include SILO://MON header and FS EXPLORER, got:\n%s", v.Content)
+	if !strings.Contains(v.Content, "SILO://MON") || !strings.Contains(v.Content, "CONTAINERS") {
+		t.Errorf("Expected rendered view to include SILO://MON header and CONTAINERS, got:\n%s", v.Content)
+	}
+
+	// Every tab must fit the terminal, with and without the sidebar, when lists are long.
+	mm.containers, mm.crashes = nil, nil
+	for i := 1; i <= 12; i++ {
+		mm.containers = append(mm.containers, LiveContainerSnapshot{State: ContainerState{
+			PID: 1000000 + i, Image: "alpine", Args: []string{"/bin/sh", "-c", strings.Repeat("echo long ", 40)},
+		}})
+		mm.crashes = append(mm.crashes, CrashReport{ContainerPID: i, FailureReason: "TIME_LIMIT_EXCEEDED"})
+	}
+	mm.selectedIdx, mm.crashIdx = 11, 11
+	for _, size := range [][2]int{{80, 24}, {120, 36}, {220, 60}} {
+		mm.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		for tab := 0; tab < tabCount; tab++ {
+			for _, hidden := range []bool{false, true} {
+				mm.focus, mm.sidebarHidden = tab, hidden
+				content := mm.View().Content
+				if w, h := lipgloss.Width(content), lipgloss.Height(content); w > size[0] || h > size[1] {
+					t.Errorf("tab %d sidebarHidden=%v renders %dx%d in a %dx%d terminal", tab, hidden, w, h, size[0], size[1])
+				}
+			}
+		}
+	}
+	mm.focus, mm.sidebarHidden = focusContainers, false
+
+	// Navbar: Esc focuses it, arrows switch tabs, Enter returns to the content.
+	mm.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	mm.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+	mm.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if mm.focus != focusResources || mm.navFocused {
+		t.Errorf("navbar navigation: focus=%d navFocused=%v", mm.focus, mm.navFocused)
 	}
 
 	// Verify FS focus and upperdiff toggle
