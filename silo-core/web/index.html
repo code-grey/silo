@@ -1532,6 +1532,9 @@
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/></svg>
         </button>
       </div>
+      <select id="traceFilter" aria-label="Filter runtime trace" style="width:100%;margin-bottom:8px;padding:6px 8px;font-family:var(--sans);font-size:12px;background:var(--bg-card);color:var(--text);border:1px solid var(--line-strong);border-radius:2px">
+        <option value="">All</option>
+      </select>
       <div class="trace-list" id="traceList"></div>
     </div>
 
@@ -2188,6 +2191,67 @@ function triggerKillFlash() {
   }, 820);
 }
 
+// Endings other than a manual kill get one slow border pulse in their own colour.
+const ENDING_COLORS = {
+  CLEAN_EXIT: "#3fbf6a",          // green
+  ERROR_EXIT: "#3d8bfd",          // blue
+  OUT_OF_MEMORY_KILL: "#ff8c1a",  // orange
+  TIME_LIMIT_EXCEEDED: "#f5d90a", // yellow
+  SIGNAL_EXIT: "#ff5fa8",         // pink
+  SETUP_FAILURE: "#a05cff",       // purple
+  PID_LIMIT_BREACHED: "#1fb5a8",  // teal
+};
+const ENDING_LABELS = {
+  MANUAL_KILL: "Killed by user",
+  CLEAN_EXIT: "Finished cleanly",
+  ERROR_EXIT: "Exited with error",
+  OUT_OF_MEMORY_KILL: "Out of memory",
+  TIME_LIMIT_EXCEEDED: "Time limit",
+  SIGNAL_EXIT: "Stopped by signal",
+  SETUP_FAILURE: "Setup failed",
+  PID_LIMIT_BREACHED: "Process limit",
+};
+const TRACE_ROWS = 12;
+const startsSeen = new Map();
+for (const [value, label] of [["STARTED", "Started"], ...Object.entries(ENDING_LABELS)]) {
+  $("traceFilter").add(new Option(label, value));
+}
+$("traceFilter").addEventListener("change", () => renderSnapshot(lastSnap, false));
+const killedHere = new Set(); // already flashed by the Kill button
+let seenEndings = null;       // null until the first snapshot, so history never blinks
+const pulseQueue = [];
+let pulsing = false;
+
+function noteEndings(snap) {
+  const all = [...(snap.crashes || []), ...(snap.endings || [])];
+  const first = seenEndings === null;
+  if (first) seenEndings = new Set();
+  all.forEach(e => {
+    const key = `${e.timestamp}|${e.container_pid}|${e.failure_reason}`;
+    if (seenEndings.has(key)) return;
+    seenEndings.add(key);
+    if (first) return;
+    if (e.failure_reason === "MANUAL_KILL") {
+      if (!killedHere.delete(e.container_pid)) triggerKillFlash();
+    } else if (ENDING_COLORS[e.failure_reason] && pulseQueue.length < 6) {
+      pulseQueue.push(ENDING_COLORS[e.failure_reason]);
+    }
+  });
+  playPulse();
+}
+
+function playPulse() {
+  if (pulsing || !pulseQueue.length) return;
+  pulsing = true;
+  const color = pulseQueue.shift();
+  const frame = document.createElement("div");
+  frame.style.cssText = `position:fixed;inset:0;pointer-events:none;z-index:99;opacity:0;` +
+    `border:3px solid ${color};box-shadow:inset 0 0 28px ${color}66`;
+  document.body.appendChild(frame);
+  frame.animate([{ opacity: 0 }, { opacity: 1 }, { opacity: 0 }], { duration: 1600, easing: "ease-in-out" })
+    .onfinish = () => { frame.remove(); pulsing = false; playPulse(); };
+}
+
 function requestKill(pid) {
   const cts = (lastSnap && lastSnap.containers) || [];
   const item = cts.find(c => c.State && c.State.pid === pid);
@@ -2211,6 +2275,7 @@ $("killConfirmBtn").addEventListener("click", async () => {
   if (pendingKillPID === null) return;
   const pid = pendingKillPID;
   closeKillModal();
+  killedHere.add(pid);
   triggerKillFlash();
   await ctAction(pid, "kill");
 });
@@ -2841,30 +2906,38 @@ function renderSnapshot(snap, pushSample = true) {
   } // end activeView === "containers"
 
   // Right Rail: Runtime Trace timeline
-  const traces = [];
-  if (cts.length > 0) {
-    const first = heroItem || cts[0];
-    traces.push({ cls: "active", time: hhmm(first.State.started_at), text: `Active PID ${first.State.pid} (${first.State.image})` });
-  } else if (runHistory.length > 0) {
-    traces.push({ cls: "active", time: hhmm(runHistory[0].ts), text: `Ran ${runHistory[0].image} · exit ${runHistory[0].exit_code} (${runHistory[0].ms}ms)` });
-  }
-  crashes.slice(0, 4).forEach(cr => {
-    traces.push({ cls: "fail", time: hhmm(cr.timestamp), text: `${cr.failure_reason} (PID ${cr.container_pid})` });
-  });
-  if (heroItem && (heroItem.log_tail || []).length) {
+  // Every start and ending, newest first. Starts are remembered after a container exits.
+  cts.forEach(c => startsSeen.set(`${c.State.pid}|${c.State.started_at}`, c.State));
+  while (startsSeen.size > TRACE_ROWS) startsSeen.delete(startsSeen.keys().next().value);
+  let traces = [...crashes, ...(lastSnap.endings || [])].map(e => ({
+    cls: "",
+    type: e.failure_reason,
+    at: Date.parse(e.timestamp),
+    color: e.failure_reason === "MANUAL_KILL" ? "var(--fail)" : ENDING_COLORS[e.failure_reason],
+    text: `${ENDING_LABELS[e.failure_reason] || e.failure_reason}${e.container_pid ? ` · PID ${e.container_pid}` : ""}`,
+  }));
+  startsSeen.forEach(s => traces.push({ cls: "active", type: "STARTED", at: Date.parse(s.started_at), text: `Started · PID ${s.pid} (${s.image})` }));
+  const only = $("traceFilter").value; // "" means all
+  if (only) traces = traces.filter(tr => tr.type === only); // filter before trimming
+  traces.sort((a, b) => b.at - a.at);
+  traces.splice(TRACE_ROWS);
+  traces.forEach(tr => { tr.time = hhmm(tr.at); });
+  if (!only && heroItem && (heroItem.log_tail || []).length) {
     heroItem.log_tail.slice(-3).reverse().forEach(ln => {
       traces.push({ cls: "", time: hhmm(), text: ln });
     });
   }
-  if (!traces.length) {
+  if (only && !traces.length) {
+    traces.push({ cls: "", time: hhmm(), text: "No matching events yet" });
+  } else if (!traces.length) {
     traces.push({ cls: "active", time: hhmm(), text: "Engine healthy — awaiting container" });
     traces.push({ cls: "", time: hhmm(), text: `Security profile: ${h.apparmor_label && h.apparmor_label !== "unavailable" ? "active" : "standard"}` });
     traces.push({ cls: "", time: hhmm(), text: `Runtime ready · ${h.mode || "rootless"}` });
   }
-  $("traceList").innerHTML = traces.slice(0, 6).map(tr => `
+  $("traceList").innerHTML = traces.map(tr => `
     <div class="trace-row ${tr.cls}">
       <span class="trace-time">${esc(tr.time)}</span>
-      <div class="trace-item">${esc(tr.text)}</div>
+      <div class="trace-item" title="${esc(tr.text)}"${tr.color ? ` style="color:${tr.color};border-left:2px solid ${tr.color}"` : ""}>${esc(tr.text)}</div>
     </div>`).join("");
 
   // Right Rail: Memory Snapshot
@@ -3074,7 +3147,11 @@ function connectSSE() {
     $("connMeta").textContent = "SSE: disconnected / check token";
   };
   es.onmessage = (ev) => {
-    try { renderSnapshot(JSON.parse(ev.data)); } catch (_) {}
+    try {
+      const snap = JSON.parse(ev.data);
+      noteEndings(snap);
+      renderSnapshot(snap);
+    } catch (_) {}
   };
 }
 tokenEl.addEventListener("change", () => {

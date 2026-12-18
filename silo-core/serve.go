@@ -661,6 +661,7 @@ func (s *siloServer) handleStream(w http.ResponseWriter, r *http.Request) {
 			"health":     s.healthPayload(),
 			"containers": snapshotContainersWithLogs(),
 			"crashes":    collectRecentCrashes(15),
+			"endings":    collectExitEvents(), // non-crash endings, for the border blink
 		}
 		data, err := json.Marshal(payload)
 		if err != nil {
