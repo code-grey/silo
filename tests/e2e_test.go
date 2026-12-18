@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -472,6 +475,90 @@ func TestE2E_CLI_Commands(t *testing.T) {
 		}
 		if strings.TrimSpace(qOut) == "" {
 			t.Errorf("Expected silo ps -q to print live container PID")
+		}
+	})
+
+	t.Run("Serve_API_And_Run", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("Failed to pick ephemeral port: %v", err)
+		}
+		addr := ln.Addr().String()
+		_ = ln.Close()
+
+		rtDir := t.TempDir()
+		cmd := exec.Command(siloBinaryPath(t), "serve", "--addr", addr, "--token", "e2e-tok", "--max-concurrent", "2")
+		cmd.Env = append(os.Environ(), "SILO_RUNTIME_DIR="+rtDir)
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("Failed to start silo serve: %v", err)
+		}
+		defer func() {
+			_ = cmd.Process.Signal(os.Interrupt)
+			_ = cmd.Wait()
+		}()
+
+		client := &http.Client{Timeout: 10 * time.Second}
+		baseURL := "http://" + addr
+		ready := false
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			if resp, err := client.Get(baseURL + "/api/health"); err == nil {
+				_ = resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					ready = true
+					break
+				}
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if !ready {
+			t.Fatalf("silo serve did not become healthy at %s", baseURL)
+		}
+
+		// POST /api/run without token must fail with 401
+		reqNoAuth, _ := http.NewRequest("POST", baseURL+"/api/run", strings.NewReader(`{"image":"alpine","command":["/bin/sh","-c","echo hi"]}`))
+		respNoAuth, err := client.Do(reqNoAuth)
+		if err != nil {
+			t.Fatalf("unauth POST /api/run error: %v", err)
+		}
+		_ = respNoAuth.Body.Close()
+		if respNoAuth.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("expected 401 without token, got %d", respNoAuth.StatusCode)
+		}
+
+		// POST /api/run with token runs isolated container and returns stdout
+		body := `{"image":"alpine","command":["/bin/sh","-c","echo SERVE_OK"],"memory":"32m","timeout":"5s"}`
+		req, _ := http.NewRequest("POST", baseURL+"/api/run", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer e2e-tok")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("POST /api/run error: %v", err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("POST /api/run failed (HTTP %d): %s", resp.StatusCode, string(raw))
+		}
+		var result map[string]any
+		if err := json.Unmarshal(raw, &result); err != nil {
+			t.Fatalf("invalid /api/run JSON: %v (%s)", err, string(raw))
+		}
+		if result["exit_code"] != float64(0) || !strings.Contains(fmt.Sprint(result["stdout"]), "SERVE_OK") {
+			t.Errorf("unexpected /api/run result: %s", string(raw))
+		}
+
+		// Verify SSE /api/stream delivers an event frame
+		sseReq, _ := http.NewRequest("GET", baseURL+"/api/stream?token=e2e-tok", nil)
+		sseResp, err := client.Do(sseReq)
+		if err != nil {
+			t.Fatalf("GET /api/stream error: %v", err)
+		}
+		defer sseResp.Body.Close()
+		buf := make([]byte, 512)
+		n, _ := sseResp.Body.Read(buf)
+		if !strings.Contains(string(buf[:n]), "data: {") {
+			t.Errorf("expected SSE data frame, got: %q", string(buf[:n]))
 		}
 	})
 }
