@@ -9,7 +9,7 @@ import (
 	"syscall"
 )
 
-const Version = "v0.4.2"
+const Version = "v0.4.3"
 
 func usage(exitCode int) {
 	fmt.Printf("Silo Container Runtime %s (%s/%s)\n", Version, runtime.GOOS, runtime.GOARCH)
