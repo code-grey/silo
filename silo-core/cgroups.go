@@ -209,9 +209,16 @@ func applyFinalPIDsLimit(pid int, limits CgroupConfig) error {
 
 // saveCrashReport persists the structured post-mortem JSON to the user's runtime crash directory
 func saveCrashReport(report CrashReport) {
+	if filePath, err := writeCrashReport(report); err == nil {
+		Thought("CrashDump", "Saved structured crash report to %s", filePath)
+	}
+}
+
+// writeCrashReport is saveCrashReport without the trace line, for use inside the TUI.
+func writeCrashReport(report CrashReport) (string, error) {
 	crashesDir := filepath.Join(GetRuntimeDir(), "crashes")
 	if err := os.MkdirAll(crashesDir, 0755); err != nil {
-		return
+		return "", err
 	}
 
 	fileName := fmt.Sprintf("crash-%d-%d.json", time.Now().Unix(), report.ContainerPID)
@@ -219,12 +226,10 @@ func saveCrashReport(report CrashReport) {
 
 	data, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
-		return
+		return "", err
 	}
 
-	if err := os.WriteFile(filePath, data, 0644); err == nil {
-		Thought("CrashDump", "Saved structured crash report to %s", filePath)
-	}
+	return filePath, os.WriteFile(filePath, data, 0644)
 }
 
 // readKeyValueFile parses whitespace-delimited `key value` files such as memory.events, pids.events, and cpu.stat.

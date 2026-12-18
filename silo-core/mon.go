@@ -74,6 +74,11 @@ type monModel struct {
 	hostMemFile         int64
 	hostMemKernel       int64
 	selectedIdx         int
+	selectedPID         int // selection follows this PID, not the row number
+	seenCrashes         map[string]bool
+	alert               CrashReport
+	alertExtra          int
+	alertUntil          time.Time
 	crashIdx            int
 	focus               int
 	fsRelPath           string
@@ -144,6 +149,10 @@ func newMonModel() monModel {
 		logCache:    make(map[string]logTailCache),
 		fsRelPath:   "/",
 		fsUpperOnly: false,
+		seenCrashes: make(map[string]bool),
+	}
+	for _, cr := range collectRecentCrashes(0) {
+		m.seenCrashes[crashKey(cr)] = true
 	}
 	m.refreshTelemetry()
 	return m
@@ -254,14 +263,86 @@ func (m *monModel) refreshTelemetry() {
 		}
 	}
 
-	if m.selectedIdx >= len(m.containers) {
-		m.selectedIdx = maxInt(0, len(m.containers)-1)
-	}
+	m.syncSelection()
+	m.noteCrashes(m.crashes)
 	if m.crashIdx >= len(m.crashes) {
 		m.crashIdx = maxInt(0, len(m.crashes)-1)
 	}
 
 	m.refreshFSEntries()
+}
+
+// syncSelection keeps the cursor on the same container when the list reorders.
+// If that container has exited, the cursor stays on the nearest row.
+func (m *monModel) syncSelection() {
+	prev := m.selectedPID
+	for i, c := range m.containers {
+		if c.State.PID == prev {
+			m.selectedIdx = i
+			return
+		}
+	}
+	m.selectedIdx = maxInt(0, minInt(m.selectedIdx, len(m.containers)-1))
+	m.selectedPID = 0
+	if len(m.containers) > 0 {
+		m.selectedPID = m.containers[m.selectedIdx].State.PID
+	}
+	if m.selectedPID != prev {
+		m.fsRelPath = "/"
+		m.fsCursor = 0
+	}
+}
+
+func crashKey(cr CrashReport) string {
+	return fmt.Sprintf("%s|%d|%s", cr.Timestamp, cr.ContainerPID, cr.FailureReason)
+}
+
+// noteCrashes raises the alert banner for reports not seen before (newest first).
+func (m *monModel) noteCrashes(crashes []CrashReport) {
+	fresh := 0
+	for _, cr := range crashes {
+		key := crashKey(cr)
+		if m.seenCrashes[key] {
+			continue
+		}
+		if m.seenCrashes == nil {
+			m.seenCrashes = make(map[string]bool)
+		}
+		m.seenCrashes[key] = true
+		if fresh == 0 {
+			m.alert = cr
+		}
+		fresh++
+	}
+	if fresh > 0 {
+		m.alertExtra = fresh - 1
+		m.alertUntil = m.now.Add(alertDuration)
+	}
+}
+
+// crashStyles gives each failure type its own banner title and colours (bright, dim).
+var crashStyles = map[string]struct{ title, color, dim string }{
+	"OUT_OF_MEMORY_KILL":  {"OOM KILLED", "196", "88"},
+	"TIME_LIMIT_EXCEEDED": {"TIME LIMIT EXCEEDED", "208", "130"},
+	"PID_LIMIT_BREACHED":  {"PID LIMIT BREACHED", "170", "90"},
+	"MANUAL_KILL":         {"KILLED BY USER", "33", "24"},
+}
+
+func crashStyle(reason string) (title, color, dim string) {
+	if s, ok := crashStyles[reason]; ok {
+		return s.title, s.color, s.dim
+	}
+	return reason, "196", "88"
+}
+
+// alertText is the banner headline for the current alert.
+func (m *monModel) alertText() string {
+	title, _, _ := crashStyle(m.alert.FailureReason)
+	text := fmt.Sprintf("!!  %s  ::  PID %d  !!", title, m.alert.ContainerPID)
+	if m.alertExtra > 0 {
+		text += fmt.Sprintf("  (+%d more)", m.alertExtra)
+	}
+	return text
 }
 
 // refreshFSEntries populates the interactive FS Explorer from the selected container or image cache.
@@ -301,7 +382,43 @@ func setFreezeState(c LiveContainerSnapshot, freeze bool) error {
 }
 
 func killCgroupContainer(c LiveContainerSnapshot) error {
-	return os.WriteFile(filepath.Join(c.State.CgroupDir, "cgroup.kill"), []byte("1"), 0644)
+	// Read usage first: the supervisor removes the cgroup once the container dies.
+	peak := readPeakMemory(c.State.CgroupDir)
+	usage, throttledNr, throttledUsec := readCPUStatMetrics(c.State.CgroupDir)
+	if err := os.WriteFile(filepath.Join(c.State.CgroupDir, "cgroup.kill"), []byte("1"), 0644); err != nil {
+		return err
+	}
+	// The kill succeeded; failing to record it is not a kill failure.
+	_, _ = writeCrashReport(CrashReport{
+		Timestamp:        time.Now().UTC().Format(time.RFC3339),
+		ContainerPID:     c.State.PID,
+		FailureReason:    "MANUAL_KILL",
+		MemoryLimitBytes: c.State.MemoryLimitBytes,
+		PeakMemoryBytes:  peak,
+		CPUUsageUsec:     usage,
+		CPUThrottledNr:   throttledNr,
+		CPUThrottledUsec: throttledUsec,
+		LogPath:          c.State.LogPath,
+	})
+	return nil
+}
+
+const alertDuration = 3 * time.Second
+
+// backgroundDemos are launch-menu entries 2-4; entry 5 starts all of them.
+var backgroundDemos = []struct {
+	label string
+	args  []string
+}{
+	{"CPU Throttle Demo (--cpus 0.25)", []string{
+		"run", "--image", "alpine", "--cpus", "0.25", "-t", "12s",
+		"/bin/sh", "-c", "echo 'Starting CPU loop (quota 0.25 cores)...'; i=0; while [ $i -lt 50000 ]; do i=$((i+1)); if [ $((i % 10000)) -eq 0 ]; then echo \"tick $i\"; fi; done; echo 'CPU loop done'"}},
+	{"OOM Ramp Demo (-m 20m)", []string{
+		"run", "-m", "20m", "--image", "python",
+		"/bin/sh", "-c", "python3 -c 'import time; print(\"Allocating slowly toward 20MB cap...\"); a=[]; [ (a.append(bytearray(2*1024*1024)), print(f\"Allocated {(i+1)*2}MB\", flush=True), time.sleep(0.4)) for i in range(15) ]'"}},
+	{"Timeout Demo (-t 3s)", []string{
+		"run", "--image", "alpine", "-t", "3s",
+		"/bin/sh", "-c", "i=1; while true; do echo \"heartbeat $i\"; i=$((i+1)); sleep 0.5; done"}},
 }
 
 func spawnBackgroundDemo(label string, siloArgs ...string) tea.Cmd {
@@ -400,21 +517,17 @@ func (m *monModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, tea.ExecProcess(c, func(err error) tea.Msg {
 					return execFinishedMsg{label: "Interactive shell", err: err}
 				})
-			case "2":
+			case "2", "3", "4":
 				m.launchMenu = false
-				return m, spawnBackgroundDemo("CPU Throttle Demo (--cpus 0.25)",
-					"run", "--image", "alpine", "--cpus", "0.25", "-t", "12s",
-					"/bin/sh", "-c", "echo 'Starting CPU loop (quota 0.25 cores)...'; i=0; while [ $i -lt 50000 ]; do i=$((i+1)); if [ $((i % 10000)) -eq 0 ]; then echo \"tick $i\"; fi; done; echo 'CPU loop done'")
-			case "3":
+				d := backgroundDemos[key[0]-'2']
+				return m, spawnBackgroundDemo(d.label, d.args...)
+			case "5":
 				m.launchMenu = false
-				return m, spawnBackgroundDemo("OOM Ramp Demo (-m 20m)",
-					"run", "-m", "20m", "--image", "python",
-					"/bin/sh", "-c", "python3 -c 'import time; print(\"Allocating slowly toward 20MB cap...\"); a=[]; [ (a.append(bytearray(2*1024*1024)), print(f\"Allocated {(i+1)*2}MB\", flush=True), time.sleep(0.4)) for i in range(15) ]'")
-			case "4":
-				m.launchMenu = false
-				return m, spawnBackgroundDemo("Timeout Demo (-t 3s)",
-					"run", "--image", "alpine", "-t", "3s",
-					"/bin/sh", "-c", "i=1; while true; do echo \"heartbeat $i\"; i=$((i+1)); sleep 0.5; done")
+				cmds := make([]tea.Cmd, len(backgroundDemos))
+				for i, d := range backgroundDemos {
+					cmds[i] = spawnBackgroundDemo(d.label, d.args...)
+				}
+				return m, tea.Batch(cmds...)
 			}
 			return m, nil
 		}
@@ -478,6 +591,7 @@ func (m *monModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case focusContainers:
 				if len(m.containers) > 0 {
 					m.selectedIdx = minInt(m.selectedIdx+1, len(m.containers)-1)
+					m.selectedPID = m.containers[m.selectedIdx].State.PID
 					m.fsRelPath = "/"
 					m.fsCursor = 0
 					m.refreshFSEntries()
@@ -497,6 +611,7 @@ func (m *monModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case focusContainers:
 				if len(m.containers) > 0 {
 					m.selectedIdx = maxInt(0, m.selectedIdx-1)
+					m.selectedPID = m.containers[m.selectedIdx].State.PID
 					m.fsRelPath = "/"
 					m.fsCursor = 0
 					m.refreshFSEntries()
@@ -779,11 +894,26 @@ func (m *monModel) View() tea.View {
 		mutedStyle.Render(fmt.Sprintf(" | Linux %s | %s", m.host.Kernel, m.host.Mode))
 	clockStr := accentStyle.Render(m.now.Format("2006-01-02 15:04:05 MST "))
 	padGap := maxInt(1, w-lipgloss.Width(headerLeft)-lipgloss.Width(clockStr)-2)
+	headerLine := lipgloss.NewStyle().MaxWidth(w - 4).Render(headerLeft + strings.Repeat(" ", padGap) + clockStr)
+	headerColor, alertColor := "39", "196"
+	alerting := m.now.Before(m.alertUntil)
+	if alerting {
+		_, bright, dim := crashStyle(m.alert.FailureReason)
+		alertColor = bright
+		if m.tickCount%2 == 1 {
+			alertColor = dim
+		}
+		headerColor = alertColor
+		headerLine = lipgloss.NewStyle().
+			Width(w - 4).Align(lipgloss.Center).Bold(true).
+			Foreground(lipgloss.Color("231")).Background(lipgloss.Color(alertColor)).
+			Render(truncateRunes(m.alertText(), w-4))
+	}
 	headerBox := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("39")).
+		BorderForeground(lipgloss.Color(headerColor)).
 		Width(w - 2).
-		Render(lipgloss.NewStyle().MaxWidth(w - 4).Render(headerLeft + strings.Repeat(" ", padGap) + clockStr))
+		Render(headerLine)
 
 	// Asymmetric column split (37% / 63% top, 54% / 46% mid)
 	wide := w >= 96
@@ -814,8 +944,8 @@ func (m *monModel) View() tea.View {
 			mutedStyle.Render("  AppArmor      : "+truncateRunes(m.host.AppArmor, maxInt(8, topLeftW-20))),
 		)
 	} else {
-		maxShow := minInt(len(m.containers), 5)
-		for i := 0; i < maxShow; i++ {
+		first := maxInt(0, m.selectedIdx-4)
+		for i := first; i < minInt(len(m.containers), first+5); i++ {
 			c := m.containers[i]
 			cursor := "  "
 			if i == m.selectedIdx {
@@ -1035,29 +1165,46 @@ func (m *monModel) View() tea.View {
 	if m.focus == focusCrashes {
 		crashFocusTag = okStyle.Render(" [FOCUSED]")
 	}
-	crashLines = append(crashLines, accentStyle.Render(fmt.Sprintf("CATASTROPHE FEED (%d)", len(m.crashes)))+
-		crashFocusTag+mutedStyle.Render("  [Tab] cycle focus  [c] clear"))
+	counts := make(map[string]int)
+	for _, cr := range m.crashes {
+		counts[cr.FailureReason]++
+	}
+	tally := ""
+	for _, k := range []struct{ reason, label string }{
+		{"OUT_OF_MEMORY_KILL", "OOM"}, {"TIME_LIMIT_EXCEEDED", "TLE"},
+		{"PID_LIMIT_BREACHED", "PID"}, {"MANUAL_KILL", "MANUAL"},
+	} {
+		if n := counts[k.reason]; n > 0 {
+			_, color, _ := crashStyle(k.reason)
+			tally += "  " + lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(color)).Render(fmt.Sprintf("%s %d", k.label, n))
+		}
+	}
+	title := accentStyle.Render(fmt.Sprintf("CATASTROPHE FEED (%d)", len(m.crashes))) +
+		crashFocusTag + tally + mutedStyle.Render("  [Tab] cycle focus  [c] clear")
+	crashLines = append(crashLines, lipgloss.NewStyle().MaxWidth(w-6).Render(title))
 	if len(m.crashes) == 0 {
 		crashLines = append(crashLines, mutedStyle.Render("  Clean slate — zero OOM, TLE, or PID limit violations recorded."))
 	} else {
-		maxCrashes := minInt(len(m.crashes), 3)
-		for i := 0; i < maxCrashes; i++ {
+		first := maxInt(0, m.crashIdx-2)
+		for i := first; i < minInt(len(m.crashes), first+3); i++ {
 			cr := m.crashes[i]
 			cursor := "  "
 			if m.focus == focusCrashes && i == m.crashIdx {
 				cursor = accentStyle.Render("▶ ")
 			}
-			reasonStyled := dangerStyle.Render(fmt.Sprintf("%-20s", cr.FailureReason))
-			if cr.FailureReason == "PID_LIMIT_BREACHED" {
-				reasonStyled = warnStyle.Render(fmt.Sprintf("%-20s", cr.FailureReason))
-			}
+			_, reasonColor, _ := crashStyle(cr.FailureReason)
+			reasonStyled := dangerStyle.Foreground(lipgloss.Color(reasonColor)).Render(fmt.Sprintf("%-20s", cr.FailureReason))
 			line := fmt.Sprintf("%s%s  PID %-6d  %s  Peak %s/%s  CPU %.1fms",
 				cursor, truncateRunes(cr.Timestamp, 19), cr.ContainerPID, reasonStyled,
 				formatBytes(parseInt64Safe(cr.PeakMemoryBytes)), formatBytes(parseInt64Safe(cr.MemoryLimitBytes)), float64(cr.CPUUsageUsec)/1000.0)
 			crashLines = append(crashLines, lipgloss.NewStyle().MaxWidth(w-6).Render(line))
 		}
 	}
-	crashPane := paneBorder(m.focus == focusCrashes).
+	crashStyle := paneBorder(m.focus == focusCrashes)
+	if alerting {
+		crashStyle = crashStyle.BorderForeground(lipgloss.Color(alertColor))
+	}
+	crashPane := crashStyle.
 		Width(w - 2).Height(6).
 		Render(strings.Join(crashLines, "\n"))
 
@@ -1080,7 +1227,7 @@ func (m *monModel) View() tea.View {
 		footerContent = warnStyle.Render(" CLEAR ALL HISTORICAL CRASH DUMPS? Press [y/c] to confirm, any other key to cancel.")
 	case m.launchMenu:
 		footerContent = accentStyle.Render(" LAUNCH DEMO: ") +
-			"[1] Interactive /bin/sh   [2] CPU Throttle (--cpus 0.25)   [3] OOM Ramp (-m 20m)   [4] Timeout (-t 3s)   [Esc] Cancel"
+			"[1] Shell  [2] CPU (--cpus 0.25)  [3] OOM (-m 20m)  [4] Timeout (-t 3s)  [5] CHAOS (2+3+4)  [Esc] Cancel"
 	case m.showHelp:
 		footerContent = accentStyle.Render(" KEYS: ") +
 			"[Tab] Focus  [f] FS  [u] UpperDiff  [Enter/h] Dir  [p/r] Freeze/Resume  [x] Kill  [n] Demo  [c] Clear  [q] Quit  [Q] Kill All"
