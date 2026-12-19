@@ -1,0 +1,5 @@
+phase_group,workload,attempts,valid_ok,failures,timeouts,failure_rate_pct,min_ms,mean_ms,p50_ms,p95_ms,p99_ms,max_ms,stddev_ms
+api_command_parity,podman_api_cmd_echo,100,100,0,0,0.00,519.665,613.608,595.262,749.861,null,896.306,70.756
+api_command_parity,silo_api_cmd_echo,100,100,0,0,0.00,96.450,143.752,140.844,199.574,null,229.094,32.913
+api_silo_code_mode,silo_api_code_echo,100,100,0,0,0.00,94.462,147.799,148.117,191.769,null,317.523,34.092
+cli_detached_ref,podman_detach_cli_echo,100,100,0,0,0.00,576.010,749.092,726.019,979.303,null,1064.408,108.477

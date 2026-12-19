@@ -1,0 +1,7 @@
+phase_group,workload,attempts,valid_ok,failures,timeouts,failure_rate_pct,min_ms,mean_ms,p50_ms,p95_ms,p99_ms,max_ms,stddev_ms
+cached_cli,host_sh_echo,100,100,0,0,0.0,1.295,2.346,1.788,5.408,null,10.646,1.53
+cached_cli,podman_alpine_echo,100,100,0,0,0.0,259.997,388.928,354.641,560.884,null,1136.461,131.255
+cached_cli,silo_alpine_echo,100,100,0,0,0.0,98.736,154.874,131.99,290.068,null,344.402,56.355
+cached_cli_init,silo_alpine_init_echo,100,100,0,0,0.0,104.512,153.339,133.053,248.776,null,349.998,47.644
+cached_lang,silo_node_log,10,10,0,0,0.0,138.98,178.947,173.097,233.756,null,240.338,34.408
+cached_lang,silo_python_print,10,10,0,0,0.0,114.22,170.805,156.79,261.854,null,304.985,57.932

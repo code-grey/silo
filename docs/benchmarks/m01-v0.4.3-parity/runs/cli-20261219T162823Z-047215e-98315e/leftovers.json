@@ -1,0 +1,16 @@
+{
+  "before_recovery": {
+    "external_containers": [],
+    "silo_pids": [],
+    "cgroups": [],
+    "silo_state_files": [],
+    "silo_instance_dirs": []
+  },
+  "after_recovery": {
+    "external_containers": [],
+    "silo_pids": [],
+    "cgroups": [],
+    "silo_state_files": [],
+    "silo_instance_dirs": []
+  }
+}
