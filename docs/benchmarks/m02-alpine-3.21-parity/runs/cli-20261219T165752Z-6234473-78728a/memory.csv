@@ -1,0 +1,7 @@
+runtime,trial,verified_live,state_registration_ms,workload_readiness_ms,tree_rss_mib,tree_pss_mib,cgroup_current_kib,anon_kib,file_kib,kernel_kib
+silo,1,True,45.69,51.58,9.28,4.36,444.0,48.0,0.0,140.0
+podman,1,True,null,200.87,44.73,39.49,224.0,0.0,0.0,0.0
+silo,2,True,47.04,42.60,9.29,4.39,296.0,48.0,0.0,140.0
+podman,2,True,null,1064.68,44.26,39.09,216.0,0.0,0.0,0.0
+silo,3,True,106.33,97.27,9.23,4.35,136.0,48.0,0.0,88.0
+podman,3,True,null,240.13,44.68,39.51,228.0,0.0,0.0,0.0

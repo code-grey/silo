@@ -1,0 +1,7 @@
+runtime,trial,verified_live,tree_rss_mib,tree_pss_mib,cgroup_current_kib,anon_kib,file_kib,kernel_kib
+silo_serve,1,true,24.21,14.89,184.0,52.0,0.0,132.0
+podman_service,1,true,62.70,54.03,220.0,0.0,0.0,0.0
+silo_serve,2,true,24.26,14.94,124.0,48.0,0.0,80.0
+podman_service,2,true,62.87,54.11,220.0,52.0,0.0,168.0
+silo_serve,3,true,24.17,14.85,124.0,0.0,0.0,0.0
+podman_service,3,true,62.82,54.02,228.0,52.0,0.0,176.0
