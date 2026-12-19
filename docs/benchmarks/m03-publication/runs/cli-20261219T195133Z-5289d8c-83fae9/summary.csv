@@ -1,0 +1,17 @@
+scope,session,phase_group,workload,metric,attempts,valid_ok,failures,timeouts,excluded,failure_rate_pct,timeout_rate_pct,min_ms,mean_ms,p50_ms,p95_ms,p99_ms,max_ms,stddev_ms
+session,1,cached_cli,host_sh_echo,total_ms,100,100,0,0,0,0.0,0.0,1.314,1.755,1.656,2.605,null,4.012,0.439
+session,1,cached_cli,podman_alpine_echo,total_ms,100,100,0,0,0,0.0,0.0,217.559,290.69,283.508,362.794,null,430.508,40.601
+session,1,cached_cli,silo_alpine_echo,total_ms,100,100,0,0,0,0.0,0.0,82.377,120.359,108.3,179.854,null,351.655,40.471
+session,1,cached_cli_init,silo_alpine_init_echo,total_ms,100,100,0,0,0,0.0,0.0,78.44,118.757,109.149,174.731,null,217.865,27.802
+session,2,cached_cli,host_sh_echo,total_ms,100,100,0,0,0,0.0,0.0,1.237,1.68,1.605,2.282,null,3.616,0.343
+session,2,cached_cli,podman_alpine_echo,total_ms,100,100,0,0,0,0.0,0.0,216.128,296.17,291.156,371.909,null,487.277,44.757
+session,2,cached_cli,silo_alpine_echo,total_ms,100,100,0,0,0,0.0,0.0,100.541,145.053,129.653,216.62,null,237.906,35.936
+session,2,cached_cli_init,silo_alpine_init_echo,total_ms,100,100,0,0,0,0.0,0.0,104.391,149.386,137.154,214.321,null,293.655,38.374
+session,3,cached_cli,host_sh_echo,total_ms,100,100,0,0,0,0.0,0.0,1.296,1.767,1.599,2.714,null,7.389,0.749
+session,3,cached_cli,podman_alpine_echo,total_ms,100,100,0,0,0,0.0,0.0,218.004,283.338,272.509,342.106,null,534.332,46.503
+session,3,cached_cli,silo_alpine_echo,total_ms,100,100,0,0,0,0.0,0.0,104.977,154.122,131.684,231.431,null,375.954,50.426
+session,3,cached_cli_init,silo_alpine_init_echo,total_ms,100,100,0,0,0,0.0,0.0,110.234,155.949,137.504,232.735,null,317.058,42.236
+aggregate,all,cached_cli,host_sh_echo,total_ms,300,300,0,0,0,0.0,0.0,1.237,1.734,1.62,2.448,null,7.389,0.538
+aggregate,all,cached_cli,podman_alpine_echo,total_ms,300,300,0,0,0,0.0,0.0,216.128,290.066,281.01,371.796,null,534.332,44.191
+aggregate,all,cached_cli,silo_alpine_echo,total_ms,300,300,0,0,0,0.0,0.0,82.377,139.844,124.639,222.162,null,375.954,44.9
+aggregate,all,cached_cli_init,silo_alpine_init_echo,total_ms,300,300,0,0,0,0.0,0.0,78.44,141.364,128.814,216.292,null,317.058,39.972

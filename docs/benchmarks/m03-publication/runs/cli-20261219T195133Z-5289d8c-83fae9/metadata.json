@@ -1,0 +1,104 @@
+{
+  "harness_git_revision": "5289d8c07c94a2f24d3fb7330e267be62f11a607",
+  "harness_git_short": "5289d8c",
+  "harness_dirty": false,
+  "harness_dirty_files": [],
+  "binary_path": "/home/codegrey/silo/silo",
+  "binary_size_bytes": 9707680,
+  "binary_sha256": "b564c1a14cc09282db9ecab8db7d9d7b5168dcd13cf5f5fcaf61546431ae45df",
+  "binary_link_type": "static",
+  "embedded_git_revision": "5289d8c07c94a2f24d3fb7330e267be62f11a607",
+  "embedded_vcs_modified": false,
+  "compiler": "go1.27.4",
+  "build_flags": [
+    "-buildmode=exe",
+    "-compiler=gc",
+    "-ldflags=\"-s -w\"",
+    "DefaultGODEBUG=tracebacklabels=0,x509sslcertoverrideplatform=0",
+    "CGO_ENABLED=0",
+    "GOARCH=amd64",
+    "GOOS=linux",
+    "GOAMD64=v1",
+    "vcs=git",
+    "vcs.revision=5289d8c07c94a2f24d3fb7330e267be62f11a607",
+    "vcs.time=2026-12-19T19:44:30Z",
+    "vcs.modified=false"
+  ],
+  "kernel": "6.8.0-155-generic",
+  "arch": "x86_64",
+  "cpu_model": "13th Gen Intel(R) Core(TM) i7-13700H",
+  "cpu_count": 12,
+  "mem_total_gib": 7.73,
+  "python_version": "3.12.3",
+  "suite": "cli",
+  "timestamp_utc": "2026-12-19T19:51:33Z",
+  "strict": true,
+  "sessions": 3,
+  "warmup": 5,
+  "runs_per_session": 100,
+  "seeds": [
+    20261219,
+    20262228,
+    20263237
+  ],
+  "limits": {
+    "memory_mib": 64,
+    "memory_bytes": 67108864,
+    "pids": 50,
+    "cpus": 1.0,
+    "cpu_max": "100000 100000",
+    "network": "isolated",
+    "timeout_sec": 20.0
+  },
+  "summary_metrics": [
+    [
+      "total_ms",
+      "total_ms"
+    ]
+  ],
+  "hash_check": {
+    "ok": true,
+    "expected": "b564c1a14cc09282db9ecab8db7d9d7b5168dcd13cf5f5fcaf61546431ae45df",
+    "detail": "matches expected SHA-256"
+  },
+  "engines": {
+    "silo": {
+      "version": "Silo Container Runtime v0.4.3 (linux/amd64)",
+      "transport": "cli",
+      "storage_driver": "overlayfs (kernel)",
+      "cache_verified": true,
+      "alpine_release": "3.21.3",
+      "busybox_sha256": "7da62d35e17190bb032a55c5e0390e0d832cb2f3f7fc5c4e83ae48fff471f2d6",
+      "loader_sha256": "a3f9d4664f494ffd08fec303e9ad8e20561befe4f307343a00638f8e741d51b1"
+    },
+    "podman": {
+      "version": "podman version 4.9.3",
+      "transport": "cli",
+      "storage_driver": "overlay",
+      "cache_verified": true,
+      "alpine_release": "3.21.3",
+      "busybox_sha256": "7da62d35e17190bb032a55c5e0390e0d832cb2f3f7fc5c4e83ae48fff471f2d6",
+      "loader_sha256": "a3f9d4664f494ffd08fec303e9ad8e20561befe4f307343a00638f8e741d51b1"
+    }
+  },
+  "alpine_parity_check": {
+    "ok": true,
+    "detail": "release, busybox, and musl loader match"
+  },
+  "limit_checks": {
+    "silo": {
+      "memory_max": "67108864",
+      "pids_max": "50",
+      "cpu_max": "100000 100000",
+      "netns_isolated": true,
+      "ok": true
+    },
+    "podman": {
+      "memory_max": "67108864",
+      "pids_max": "50",
+      "cpu_max": "100000 100000",
+      "netns_isolated": true,
+      "ok": true
+    }
+  }
+}

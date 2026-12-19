@@ -1,0 +1,17 @@
+scope,session,phase_group,workload,metric,attempts,valid_ok,failures,timeouts,excluded,failure_rate_pct,timeout_rate_pct,min_ms,mean_ms,p50_ms,p95_ms,p99_ms,max_ms,stddev_ms
+session,1,api_command_parity,podman_api_cmd_echo,total_ms,100,100,0,0,0,0.0,0.0,398.985,459.937,454.832,516.208,null,550.457,33.141
+session,1,api_command_parity,silo_api_cmd_echo,total_ms,100,100,0,0,0,0.0,0.0,54.453,101.52,97.333,157.447,null,253.845,33.133
+session,1,api_silo_code_mode,silo_api_code_echo,total_ms,100,100,0,0,0,0.0,0.0,55.518,101.451,101.838,147.612,null,173.169,29.056
+session,1,cli_detached_ref,podman_detach_cli_echo,total_ms,100,100,0,0,0,0.0,0.0,572.785,699.86,687.014,827.027,null,956.587,72.536
+session,2,api_command_parity,podman_api_cmd_echo,total_ms,100,100,0,0,0,0.0,0.0,407.883,471.675,465.749,534.329,null,688.763,42.915
+session,2,api_command_parity,silo_api_cmd_echo,total_ms,100,100,0,0,0,0.0,0.0,60.881,102.493,98.78,147.086,null,248.104,31.448
+session,2,api_silo_code_mode,silo_api_code_echo,total_ms,100,100,0,0,0,0.0,0.0,60.398,103.083,102.35,147.014,null,175.807,27.532
+session,2,cli_detached_ref,podman_detach_cli_echo,total_ms,100,100,0,0,0,0.0,0.0,580.629,698.095,679.357,842.481,null,1048.625,81.705
+session,3,api_command_parity,podman_api_cmd_echo,total_ms,100,100,0,0,0,0.0,0.0,398.376,464.006,462.259,529.904,null,560.638,35.7
+session,3,api_command_parity,silo_api_cmd_echo,total_ms,100,100,0,0,0,0.0,0.0,59.293,99.828,94.184,147.318,null,163.415,26.953
+session,3,api_silo_code_mode,silo_api_code_echo,total_ms,100,100,0,0,0,0.0,0.0,55.0,103.022,101.918,143.608,null,254.165,30.49
+session,3,cli_detached_ref,podman_detach_cli_echo,total_ms,100,100,0,0,0,0.0,0.0,579.112,684.108,666.926,848.51,null,1006.286,78.496
+aggregate,all,api_command_parity,podman_api_cmd_echo,total_ms,300,300,0,0,0,0.0,0.0,398.376,465.206,461.714,527.358,null,688.763,37.672
+aggregate,all,api_command_parity,silo_api_cmd_echo,total_ms,300,300,0,0,0,0.0,0.0,54.453,101.28,97.394,147.919,null,253.845,30.54
+aggregate,all,api_silo_code_mode,silo_api_code_echo,total_ms,300,300,0,0,0,0.0,0.0,55.0,102.519,102.037,146.962,null,254.165,28.963
+aggregate,all,cli_detached_ref,podman_detach_cli_echo,total_ms,300,300,0,0,0,0.0,0.0,572.785,694.021,676.93,844.135,null,1048.625,77.733
