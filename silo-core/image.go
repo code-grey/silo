@@ -426,6 +426,41 @@ func ensureSafeArchiveAncestors(root, dir string) error {
 	return nil
 }
 
+const (
+	// Generous extraction bounds to block decompression bombs / corrupt tar streams
+	// while giving ~8x+ headroom over Ubuntu/Debian base rootfs images (~80-120 MiB extracted).
+	maxArchiveFileBytes  int64 = 512 << 20 // 512 MiB per file
+	maxArchiveTotalBytes int64 = 1 << 30   // 1 GiB total extracted
+	maxArchiveEntries          = 100000
+)
+
+// swapDirectoryAtomic replaces targetDir with stagingDir while preserving targetDir if rename fails.
+func swapDirectoryAtomic(stagingDir, targetDir string) error {
+	parentDir := filepath.Dir(targetDir)
+	var backupDir string
+	if _, err := os.Lstat(targetDir); err == nil {
+		tmpBackup, err := os.MkdirTemp(parentDir, "rootfs.old-*")
+		if err != nil {
+			return fmt.Errorf("failed to prepare backup directory: %w", err)
+		}
+		_ = os.Remove(tmpBackup)
+		if err := os.Rename(targetDir, tmpBackup); err != nil {
+			return fmt.Errorf("failed to move previous rootfs aside: %w", err)
+		}
+		backupDir = tmpBackup
+	}
+	if err := os.Rename(stagingDir, targetDir); err != nil {
+		if backupDir != "" {
+			_ = os.Rename(backupDir, targetDir)
+		}
+		return fmt.Errorf("failed to finalize rootfs directory: %w", err)
+	}
+	if backupDir != "" {
+		_ = removeAllSafe(backupDir)
+	}
+	return nil
+}
+
 // extractTarGzSecure extracts a tar stream atomically into targetDir via a unique staging directory.
 func extractTarGzSecure(r io.Reader, targetDir string) error {
 	return extractTarGzSecureWithVerify(r, targetDir, nil)
@@ -452,6 +487,8 @@ func extractTarGzSecureWithVerify(r io.Reader, targetDir string, verifyFn func()
 
 	tarReader := tar.NewReader(r)
 	copyBuf := make([]byte, 64*1024)
+	var entryCount int
+	var totalExtracted int64
 
 	for {
 		header, err := tarReader.Next()
@@ -460,6 +497,10 @@ func extractTarGzSecureWithVerify(r io.Reader, targetDir string, verifyFn func()
 		}
 		if err != nil {
 			return fmt.Errorf("tar read error: %w", err)
+		}
+		entryCount++
+		if entryCount > maxArchiveEntries {
+			return fmt.Errorf("archive exceeds maximum entry limit (%d)", maxArchiveEntries)
 		}
 
 		cleanName := filepath.Clean(header.Name)
@@ -495,10 +536,23 @@ func extractTarGzSecureWithVerify(r io.Reader, targetDir string, verifyFn func()
 			if err != nil {
 				return fmt.Errorf("failed to create file %s: %w", cleanName, err)
 			}
-			if _, copyErr := io.CopyBuffer(outFile, tarReader, copyBuf); copyErr != nil {
+			fileLimit := maxArchiveFileBytes
+			if rem := maxArchiveTotalBytes - totalExtracted; rem < fileLimit {
+				fileLimit = rem
+			}
+			if fileLimit < 0 {
+				return fmt.Errorf("archive exceeds maximum extracted size (%d bytes)", maxArchiveTotalBytes)
+			}
+			written, copyErr := io.CopyBuffer(outFile, io.LimitReader(tarReader, fileLimit+1), copyBuf)
+			if copyErr != nil {
 				_ = outFile.Close()
 				return fmt.Errorf("failed to write file %s: %w", cleanName, copyErr)
 			}
+			if written > fileLimit {
+				_ = outFile.Close()
+				return fmt.Errorf("archive entry %s exceeds extraction size limit (%d bytes file / %d bytes total)", cleanName, maxArchiveFileBytes, maxArchiveTotalBytes)
+			}
+			totalExtracted += written
 			if closeErr := outFile.Close(); closeErr != nil {
 				return fmt.Errorf("failed to close file %s: %w", cleanName, closeErr)
 			}
@@ -556,9 +610,8 @@ func extractTarGzSecureWithVerify(r io.Reader, targetDir string, verifyFn func()
 		}
 	}
 
-	_ = removeAllSafe(targetDir)
-	if err := os.Rename(tmpDir, targetDir); err != nil {
-		return fmt.Errorf("failed to finalize rootfs directory: %w", err)
+	if err := swapDirectoryAtomic(tmpDir, targetDir); err != nil {
+		return err
 	}
 	success = true
 	return nil
@@ -636,9 +689,8 @@ func synthesizeLanguageImage(baseRootfs, targetRootfs, apkPkg string) error {
 		}
 	}
 
-	_ = removeAllSafe(targetRootfs)
-	if err := os.Rename(stagingRootfs, targetRootfs); err != nil {
-		return fmt.Errorf("failed to finalize synthesized rootfs: %w", err)
+	if err := swapDirectoryAtomic(stagingRootfs, targetRootfs); err != nil {
+		return err
 	}
 	success = true
 	return nil

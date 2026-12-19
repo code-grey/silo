@@ -120,14 +120,18 @@ func GetLogsDir() string {
 func saveContainerState(state ContainerState) {
 	dir := GetStateDir()
 	if err := os.MkdirAll(dir, 0700); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: failed to create state dir %s: %v\n", dir, err)
 		return
 	}
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: failed to marshal container state: %v\n", err)
 		return
 	}
 	path := filepath.Join(dir, fmt.Sprintf("state-%d.json", state.PID))
-	_ = os.WriteFile(path, data, 0600)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: failed to write container state %s: %v\n", path, err)
+	}
 }
 
 // removeContainerState deletes the live state manifest when a container exits.

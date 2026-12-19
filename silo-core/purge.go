@@ -101,8 +101,23 @@ func listImages() {
 		}
 		name := entry.Name()
 		imgPath := filepath.Join(imagesDir, name)
-		size, _ := getDirSize(imgPath)
+		rootfsPath := filepath.Join(imgPath, "rootfs")
+		sizePath := rootfsPath
+		if _, err := os.Stat(rootfsPath); err != nil {
+			sizePath = imgPath
+		}
+		size, _ := getDirSize(sizePath)
 		totalSize += size
+
+		hasStagingLeftover := false
+		if subEntries, err := os.ReadDir(imgPath); err == nil {
+			for _, se := range subEntries {
+				if strings.HasPrefix(se.Name(), "rootfs.tmp-") || strings.HasPrefix(se.Name(), "rootfs.old-") {
+					hasStagingLeftover = true
+					break
+				}
+			}
+		}
 
 		imgType := "Custom"
 		if spec, ok := ImageCatalog[name]; ok {
@@ -114,8 +129,11 @@ func listImages() {
 		}
 
 		status := "Valid"
-		if !isRootfsValid(filepath.Join(imgPath, "rootfs")) {
+		if !isRootfsValid(rootfsPath) {
 			status = "Incomplete"
+		}
+		if hasStagingLeftover {
+			status += " (+tmp)"
 		}
 
 		fmt.Printf("%-12s %-12s %-14s %-10s %s\n", name, status, imgType, formatBytes(size), imgPath)
@@ -162,22 +180,39 @@ func purge(flags PurgeFlags) int {
 	var totalReclaimed int64
 	exitCode := 0
 
-	// 1. Purge Images if requested
+	// 1. Purge Images if requested (per-image locked so concurrent pulls/synthesis cannot race)
 	if flags.All || flags.Images {
 		imagesDir := GetImagesDir()
-		if size, err := getDirSize(imagesDir); err == nil && size > 0 {
-			if err := removeAllSafe(imagesDir); err == nil {
-				_ = os.MkdirAll(imagesDir, 0755)
-				fixSudoOwnership(imagesDir)
-				fmt.Printf("✓ Purged image cache (%s) [%s]\n", imagesDir, formatBytes(size))
-				totalReclaimed += size
-			} else {
-				fmt.Printf("⚠️ Failed to purge image cache %s: %v\n", imagesDir, err)
-				exitCode = 1
-			}
-		} else {
+		entries, readErr := os.ReadDir(imagesDir)
+		if readErr != nil || len(entries) == 0 {
 			fixSudoOwnership(imagesDir)
 			fmt.Println("• No image caches to purge.")
+		} else {
+			var imgReclaimed int64
+			for _, entry := range entries {
+				name := entry.Name()
+				if !entry.IsDir() || strings.HasPrefix(name, ".") {
+					continue
+				}
+				imgPath := filepath.Join(imagesDir, name)
+				sz, _ := getDirSize(imgPath)
+				err := withImageLock(imagesDir, name, func() error {
+					return removeAllSafe(imgPath)
+				})
+				if err != nil {
+					fmt.Printf("⚠️ Failed to purge image '%s': %v\n", name, err)
+					exitCode = 1
+					continue
+				}
+				imgReclaimed += sz
+			}
+			fixSudoOwnership(imagesDir)
+			if imgReclaimed > 0 {
+				fmt.Printf("✓ Purged image cache (%s) [%s]\n", imagesDir, formatBytes(imgReclaimed))
+				totalReclaimed += imgReclaimed
+			} else if exitCode == 0 {
+				fmt.Println("• No image caches to purge.")
+			}
 		}
 	}
 

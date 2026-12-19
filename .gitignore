@@ -14,3 +14,4 @@ rootfs/
 .DS_Store
 .vscode/
 EOF
+/test/

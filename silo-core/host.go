@@ -122,11 +122,14 @@ func nextFlagValue(args []string, idx int, key, inlineVal string, hasEq bool) (s
 	return args[idx+1], idx + 1, nil
 }
 
-// parseVolumeArg parses a volume string (e.g. ".", "./data:/data:ro", "/host:/container")
-func parseVolumeArg(vol string) string {
+// parseVolumeArg parses and validates a volume string (e.g. ".", "./data:/data:ro", "/host:/container")
+func parseVolumeArg(vol string) (string, error) {
 	parts := strings.Split(vol, ":")
 	if len(parts) == 0 || parts[0] == "" {
-		return ""
+		return "", fmt.Errorf("invalid volume specification %q", vol)
+	}
+	if len(parts) > 3 {
+		return "", fmt.Errorf("invalid volume specification %q (expected host[:container[:ro|rw]])", vol)
 	}
 
 	hostPath := parts[0]
@@ -146,11 +149,16 @@ func parseVolumeArg(vol string) string {
 			containerPath = "/" + containerPath
 		}
 	}
-	if len(parts) >= 3 && parts[2] == "ro" {
-		mode = "ro"
+	if len(parts) >= 3 && parts[2] != "" {
+		switch parts[2] {
+		case "ro", "rw":
+			mode = parts[2]
+		default:
+			return "", fmt.Errorf("invalid volume mode %q in %q (allowed: ro, rw)", parts[2], vol)
+		}
 	}
 
-	return fmt.Sprintf("%s:%s:%s", hostPath, containerPath, mode)
+	return fmt.Sprintf("%s:%s:%s", hostPath, containerPath, mode), nil
 }
 
 // isExplicitVolumeArg reports whether the token following `-v` should be consumed as a volume spec.
@@ -293,16 +301,18 @@ func parseRunConfig(args []string) (*RunConfig, error) {
 			i = nextIdx
 		case "-v", "--volume":
 			if hasEq {
-				v := parseVolumeArg(inlineVal)
-				if v == "" {
-					return nil, fmt.Errorf("invalid volume flag %q", arg)
+				v, err := parseVolumeArg(inlineVal)
+				if err != nil {
+					return nil, err
 				}
 				cfg.Volumes = append(cfg.Volumes, v)
 			} else if i+1 < len(args) && isExplicitVolumeArg(args[i+1]) {
 				i++
-				if v := parseVolumeArg(args[i]); v != "" {
-					cfg.Volumes = append(cfg.Volumes, v)
+				v, err := parseVolumeArg(args[i])
+				if err != nil {
+					return nil, err
 				}
+				cfg.Volumes = append(cfg.Volumes, v)
 			} else {
 				if cwd, err := os.Getwd(); err == nil {
 					cfg.Volumes = append(cfg.Volumes, fmt.Sprintf("%s:/workspace:rw", cwd))

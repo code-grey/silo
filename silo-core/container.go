@@ -112,8 +112,16 @@ func mountVolumes(mergedDir, volumeSpec string) error {
 		hostPath := parts[0]
 		containerPath := parts[1]
 		mode := "rw"
-		if len(parts) >= 3 && parts[2] == "ro" {
-			mode = "ro"
+		if len(parts) > 3 {
+			return fmt.Errorf("invalid volume specification %q", vol)
+		}
+		if len(parts) == 3 && parts[2] != "" {
+			switch parts[2] {
+			case "ro", "rw":
+				mode = parts[2]
+			default:
+				return fmt.Errorf("invalid volume mode %q in %q (allowed: ro, rw)", parts[2], vol)
+			}
 		}
 
 		cleanTarget := strings.TrimLeft(filepath.Clean("/"+containerPath), "/")
@@ -255,12 +263,19 @@ func child() {
 	}
 
 	// Unshare cgroup namespace AFTER host moved this PID into silo-<pid> so /proc/self/cgroup virtualizes cleanly.
-	_ = syscall.Unshare(cloneNewCgroup)
+	if err := syscall.Unshare(cloneNewCgroup); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: CLONE_NEWCGROUP unshare failed: %v\n", err)
+	}
 
 	// Drop capabilities, set PR_SET_NO_NEW_PRIVS, and install seccomp-bpf filter.
 	if err := applySandboxLockdown(noSeccomp); err != nil {
 		fmt.Fprintf(os.Stderr, "Silo Child Error: sandbox lockdown failed: %v\n", err)
 		os.Exit(1)
+	}
+	if noSeccomp {
+		Thought("Sandbox", "Dropped all capabilities + set PR_SET_NO_NEW_PRIVS (seccomp-bpf disabled via --no-seccomp).")
+	} else {
+		Thought("Sandbox", "Dropped all capabilities + set PR_SET_NO_NEW_PRIVS + installed seccomp-bpf syscall filter.")
 	}
 
 	if useInit {

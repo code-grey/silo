@@ -540,3 +540,53 @@ func TestInjectPayloadRejectsEscapingBinSymlink(t *testing.T) {
 		t.Fatalf("expected InjectPayload to reject escaping lowerdir/bin symlink")
 	}
 }
+
+func TestInvalidVolumeModeRejected(t *testing.T) {
+	if _, err := parseRunConfig([]string{"-v", "/tmp:/data:r0", "/bin/sh"}); err == nil {
+		t.Fatalf("expected invalid volume mode :r0 to be rejected")
+	}
+	if _, err := parseRunConfig([]string{"--volume=/tmp:/data:rw:extra", "/bin/sh"}); err == nil {
+		t.Fatalf("expected malformed 4-part volume spec to be rejected")
+	}
+	cfg, err := parseRunConfig([]string{"-v", "/tmp:/data:ro", "/bin/sh"})
+	if err != nil {
+		t.Fatalf("expected :ro volume mode to succeed: %v", err)
+	}
+	if len(cfg.Volumes) != 1 || !strings.HasSuffix(cfg.Volumes[0], ":ro") {
+		t.Errorf("unexpected parsed volume: %v", cfg.Volumes)
+	}
+}
+
+func TestSwapDirectoryAtomicPreservesTargetOnFailure(t *testing.T) {
+	parent := t.TempDir()
+	target := filepath.Join(parent, "rootfs")
+	if err := os.MkdirAll(target, 0755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(target, "keep.txt")
+	if err := os.WriteFile(marker, []byte("original"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-existent stagingDir forces second rename to fail; backup must be restored.
+	missingStaging := filepath.Join(parent, "does-not-exist")
+	if err := swapDirectoryAtomic(missingStaging, target); err == nil {
+		t.Fatalf("expected swapDirectoryAtomic to fail for missing staging dir")
+	}
+	data, err := os.ReadFile(marker)
+	if err != nil || string(data) != "original" {
+		t.Fatalf("previous rootfs was not restored cleanly: err=%v data=%q", err, string(data))
+	}
+
+	// Valid stagingDir replaces target and cleans backup.
+	staging := filepath.Join(parent, "staging")
+	_ = os.MkdirAll(staging, 0755)
+	_ = os.WriteFile(filepath.Join(staging, "keep.txt"), []byte("updated"), 0644)
+	if err := swapDirectoryAtomic(staging, target); err != nil {
+		t.Fatalf("swapDirectoryAtomic valid swap failed: %v", err)
+	}
+	data, err = os.ReadFile(marker)
+	if err != nil || string(data) != "updated" {
+		t.Fatalf("expected updated content, got err=%v data=%q", err, string(data))
+	}
+}
