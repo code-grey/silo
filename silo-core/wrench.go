@@ -414,8 +414,15 @@ func checkCgroupReadiness(report *WrenchReport) {
 		return
 	}
 
-	hasMem := strings.Contains(ctrlData, "memory")
-	hasPids := strings.Contains(ctrlData, "pids")
+	hasMem := false
+	hasPids := false
+	for _, ctrl := range strings.Fields(ctrlData) {
+		if ctrl == "memory" {
+			hasMem = true
+		} else if ctrl == "pids" {
+			hasPids = true
+		}
+	}
 	if !hasMem || !hasPids {
 		report.Checks = append(report.Checks, WrenchCheck{
 			Name:   "Cgroups v2",
@@ -546,6 +553,11 @@ func printWrenchReport(w io.Writer, report *WrenchReport) {
 	fmt.Fprintln(w)
 }
 
+// shellSingleQuote safely wraps a string in POSIX single quotes for sh -c execution.
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
+}
+
 // isInteractiveTTY reports whether stdin and stderr are attached to a live terminal.
 func isInteractiveTTY() bool {
 	return term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stderr.Fd())
@@ -605,10 +617,10 @@ func applyWrenchFixes(report *WrenchReport, autoYes bool) error {
 	if len(report.NeedsDirOwnership) > 0 {
 		quoted := make([]string, 0, len(report.NeedsDirOwnership))
 		for _, d := range report.NeedsDirOwnership {
-			quoted = append(quoted, fmt.Sprintf("%q", d))
+			quoted = append(quoted, shellSingleQuote(d))
 		}
 		scriptSteps = append(scriptSteps,
-			fmt.Sprintf("chown -R %d:%d %s", report.UID, report.GID, strings.Join(quoted, " ")),
+			fmt.Sprintf("chown -hR %d:%d -- %s", report.UID, report.GID, strings.Join(quoted, " ")),
 		)
 		summary = append(summary, fmt.Sprintf("Restore ownership of %s to %d:%d", strings.Join(report.NeedsDirOwnership, ", "), report.UID, report.GID))
 	}

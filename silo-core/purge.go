@@ -259,6 +259,19 @@ func purge(flags PurgeFlags) int {
 		} else {
 			fmt.Println("• No crash reports found.")
 		}
+
+		// Also clear exit event markers tied to historical runs.
+		eventsDir := exitEventsDir()
+		if size, err := getDirSize(eventsDir); err == nil && size > 0 {
+			if err := removeAllSafe(eventsDir); err == nil {
+				_ = os.MkdirAll(eventsDir, 0700)
+				fixSudoOwnership(eventsDir)
+				totalReclaimed += size
+			} else {
+				fmt.Printf("⚠️ Failed to purge exit events: %v\n", err)
+				exitCode = 1
+			}
+		}
 	}
 
 	fmt.Printf("\nTotal disk space reclaimed: %s\n", formatBytes(totalReclaimed))

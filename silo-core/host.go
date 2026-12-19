@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -402,8 +403,13 @@ func newContainerCmd(childArgs []string, overlay *OverlayFS, cfg *RunConfig, rea
 func run(cfg *RunConfig) (code int) {
 	// Record how the run ended, whichever path returns.
 	var pid int
-	var started, interrupted bool
-	defer func() { saveExitEvent(pid, exitReason(code, started, interrupted)) }()
+	var started, interrupted, timedOut bool
+	defer func() {
+		if timedOut {
+			return
+		}
+		saveExitEvent(pid, exitReason(code, started, interrupted))
+	}()
 
 	if os.Geteuid() == 0 && !cfg.AllowRoot {
 		fmt.Fprintln(os.Stderr, "Silo Error: Refusing to run container payload as root (UID 0 disables CLONE_NEWUSER user-namespace isolation).")
@@ -484,16 +490,27 @@ func run(cfg *RunConfig) (code int) {
 	}
 
 	var logPath string
+	var logFile *os.File
 	var logTee io.Writer
 	if !isInteractiveTTY() || os.Getenv("SILO_TEE_LOG") == "1" {
 		if err := os.MkdirAll(GetLogsDir(), 0700); err == nil {
 			candidatePath := filepath.Join(GetLogsDir(), filepath.Base(overlay.InstanceDir)+".log")
 			if lf, err := os.OpenFile(candidatePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600); err == nil {
 				logPath = candidatePath
+				logFile = lf
 				logTee = &lockedWriter{w: lf, maxBytes: 10 << 20}
-				defer lf.Close()
 			}
 		}
+	}
+	if logFile != nil {
+		defer func() {
+			_ = logFile.Close()
+			if !started {
+				_ = os.Remove(logPath)
+				return
+			}
+			pruneOldLogs(GetLogsDir(), maxRetainedLogs)
+		}()
 	}
 
 	cmd := newContainerCmd(childArgs, overlay, cfg, readyW, goR, logTee)
@@ -600,6 +617,7 @@ func run(cfg *RunConfig) (code int) {
 			return 1
 		}
 	case <-timeoutCh:
+		timedOut = true
 		fmt.Fprintf(os.Stderr, "\nSilo: Execution timeout reached (%v) during container setup. Terminating PID %d...\n", cfg.Timeout, cmd.Process.Pid)
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
@@ -647,6 +665,7 @@ func run(cfg *RunConfig) (code int) {
 		}
 
 	case <-timeoutCh:
+		timedOut = true
 		fmt.Fprintf(os.Stderr, "\nSilo: Execution timeout reached (%v). Terminating container PID %d...\n", cfg.Timeout, cmd.Process.Pid)
 		_ = cmd.Process.Kill()
 		<-done
@@ -691,4 +710,56 @@ func run(cfg *RunConfig) (code int) {
 		return 1
 	}
 	return 0
+}
+
+const maxRetainedLogs = 50
+
+// pruneOldLogs keeps logs/ bounded on disk by removing the oldest inactive container log files.
+func pruneOldLogs(logsDir string, maxRetained int) {
+	if logsDir == "" || maxRetained <= 0 {
+		return
+	}
+	entries, err := os.ReadDir(logsDir)
+	if err != nil {
+		return
+	}
+
+	activeLogs := make(map[string]bool)
+	for _, snap := range collectLiveContainers() {
+		if snap.State.LogPath != "" {
+			activeLogs[filepath.Clean(snap.State.LogPath)] = true
+		}
+	}
+
+	type logEntry struct {
+		path    string
+		modNano int64
+	}
+	var inactive []logEntry
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".log") {
+			continue
+		}
+		fullPath := filepath.Clean(filepath.Join(logsDir, e.Name()))
+		if activeLogs[fullPath] {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		inactive = append(inactive, logEntry{path: fullPath, modNano: info.ModTime().UnixNano()})
+	}
+	if len(inactive) <= maxRetained {
+		return
+	}
+	sort.Slice(inactive, func(i, j int) bool {
+		if inactive[i].modNano != inactive[j].modNano {
+			return inactive[i].modNano < inactive[j].modNano
+		}
+		return inactive[i].path < inactive[j].path
+	})
+	for i := 0; i < len(inactive)-maxRetained; i++ {
+		_ = os.Remove(inactive[i].path)
+	}
 }

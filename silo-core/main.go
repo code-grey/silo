@@ -101,12 +101,12 @@ func main() {
 		if len(args) == 0 {
 			usage(1)
 		}
-		ensureUserScope()
 		cfg, err := parseRunConfig(args)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Silo Error: %v\n", err)
 			os.Exit(1)
 		}
+		ensureUserScope()
 		os.Exit(run(cfg))
 
 	case "images", "image", "list":

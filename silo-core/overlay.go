@@ -71,6 +71,9 @@ func (o *OverlayFS) InjectPayload(hostPath string) (string, error) {
 	}
 
 	targetDir := filepath.Join(o.UpperDir, binDirName)
+	if !isWithinDir(o.UpperDir, targetDir) {
+		return "", fmt.Errorf("refusing payload injection outside upperdir (bin symlink %q)", binDirName)
+	}
 	if err := os.MkdirAll(targetDir, 0755); err != nil {
 		return "", fmt.Errorf("failed to create upper/%s: %w", binDirName, err)
 	}

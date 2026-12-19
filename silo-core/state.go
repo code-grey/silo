@@ -242,32 +242,34 @@ func collectLiveContainers() []LiveContainerSnapshot {
 			snap.Uptime = now.Sub(started)
 		}
 
-		if cur, err := readTrimmedFile(filepath.Join(st.CgroupDir, "memory.current")); err == nil {
-			snap.MemCurrent, _ = strconv.ParseInt(cur, 10, 64)
+		if st.CgroupDir != "" {
+			if cur, err := readTrimmedFile(filepath.Join(st.CgroupDir, "memory.current")); err == nil {
+				snap.MemCurrent, _ = strconv.ParseInt(cur, 10, 64)
+			}
+			if peak, err := readTrimmedFile(filepath.Join(st.CgroupDir, "memory.peak")); err == nil {
+				snap.MemPeak, _ = strconv.ParseInt(peak, 10, 64)
+			}
+			memStats := readKeyValueFile(filepath.Join(st.CgroupDir, "memory.stat"))
+			snap.MemAnon, _ = strconv.ParseInt(memStats["anon"], 10, 64)
+			snap.MemFile, _ = strconv.ParseInt(memStats["file"], 10, 64)
+			snap.MemKernel, _ = strconv.ParseInt(memStats["kernel"], 10, 64)
+
+			if pidsCur, err := readTrimmedFile(filepath.Join(st.CgroupDir, "pids.current")); err == nil {
+				snap.PIDsCurrent, _ = strconv.ParseInt(pidsCur, 10, 64)
+			}
+
+			if frozen, err := readTrimmedFile(filepath.Join(st.CgroupDir, "cgroup.freeze")); err == nil && frozen == "1" {
+				snap.Frozen = true
+			}
+
+			cpuStats := readKeyValueFile(filepath.Join(st.CgroupDir, "cpu.stat"))
+			snap.CPUUsageUsec, _ = strconv.ParseInt(cpuStats["usage_usec"], 10, 64)
+			snap.CPUUserUsec, _ = strconv.ParseInt(cpuStats["user_usec"], 10, 64)
+			snap.CPUSysUsec, _ = strconv.ParseInt(cpuStats["system_usec"], 10, 64)
+			snap.CPUThrottled, _ = strconv.ParseInt(cpuStats["nr_throttled"], 10, 64)
 		}
-		if peak, err := readTrimmedFile(filepath.Join(st.CgroupDir, "memory.peak")); err == nil {
-			snap.MemPeak, _ = strconv.ParseInt(peak, 10, 64)
-		}
-		memStats := readKeyValueFile(filepath.Join(st.CgroupDir, "memory.stat"))
-		snap.MemAnon, _ = strconv.ParseInt(memStats["anon"], 10, 64)
-		snap.MemFile, _ = strconv.ParseInt(memStats["file"], 10, 64)
-		snap.MemKernel, _ = strconv.ParseInt(memStats["kernel"], 10, 64)
 		snap.MemMax, _ = strconv.ParseInt(st.MemoryLimitBytes, 10, 64)
-
-		if pidsCur, err := readTrimmedFile(filepath.Join(st.CgroupDir, "pids.current")); err == nil {
-			snap.PIDsCurrent, _ = strconv.ParseInt(pidsCur, 10, 64)
-		}
 		snap.PIDsMax, _ = strconv.ParseInt(st.PIDsLimit, 10, 64)
-
-		if frozen, err := readTrimmedFile(filepath.Join(st.CgroupDir, "cgroup.freeze")); err == nil && frozen == "1" {
-			snap.Frozen = true
-		}
-
-		cpuStats := readKeyValueFile(filepath.Join(st.CgroupDir, "cpu.stat"))
-		snap.CPUUsageUsec, _ = strconv.ParseInt(cpuStats["usage_usec"], 10, 64)
-		snap.CPUUserUsec, _ = strconv.ParseInt(cpuStats["user_usec"], 10, 64)
-		snap.CPUSysUsec, _ = strconv.ParseInt(cpuStats["system_usec"], 10, 64)
-		snap.CPUThrottled, _ = strconv.ParseInt(cpuStats["nr_throttled"], 10, 64)
 
 		if comm, err := readTrimmedFile(fmt.Sprintf("/proc/%d/comm", st.PID)); err == nil {
 			snap.ChildProcInfo = comm
@@ -282,7 +284,8 @@ func collectLiveContainers() []LiveContainerSnapshot {
 	return snapshots
 }
 
-// collectRecentCrashes reads structured crash post-mortem JSONs newest-first.
+// collectRecentCrashes reads structured crash post-mortem JSONs newest-first,
+// sorting filenames by embedded timestamp before opening files so disk I/O stays bounded by limit.
 func collectRecentCrashes(limit int) []CrashReport {
 	dir := filepath.Join(GetRuntimeDir(), "crashes")
 	entries, err := os.ReadDir(dir)
@@ -290,12 +293,35 @@ func collectRecentCrashes(limit int) []CrashReport {
 		return nil
 	}
 
-	var reports []CrashReport
+	type crashEntry struct {
+		name string
+		ts   int64
+		ok   bool
+	}
+	var candidates []crashEntry
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		ts, ok := parseCrashFilenameUnix(entry.Name())
+		candidates = append(candidates, crashEntry{name: entry.Name(), ts: ts, ok: ok})
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].ok != candidates[j].ok {
+			return candidates[i].ok
+		}
+		if candidates[i].ts != candidates[j].ts {
+			return candidates[i].ts > candidates[j].ts
+		}
+		return candidates[i].name > candidates[j].name
+	})
+
+	var reports []CrashReport
+	for _, cand := range candidates {
+		if limit > 0 && len(reports) >= limit {
+			break
+		}
+		data, err := os.ReadFile(filepath.Join(dir, cand.name))
 		if err != nil {
 			continue
 		}
@@ -308,9 +334,6 @@ func collectRecentCrashes(limit int) []CrashReport {
 	sort.Slice(reports, func(i, j int) bool {
 		return reports[i].Timestamp > reports[j].Timestamp
 	})
-	if limit > 0 && len(reports) > limit {
-		return reports[:limit]
-	}
 	return reports
 }
 
@@ -364,7 +387,7 @@ func readLogTail(logPath string, maxLines int) []string {
 	if info, err := f.Stat(); err == nil && info.Size() > tailWindow {
 		_, _ = f.Seek(info.Size()-tailWindow, io.SeekStart)
 	}
-	data, err := io.ReadAll(f)
+	data, err := io.ReadAll(io.LimitReader(f, tailWindow))
 	if err != nil {
 		return nil
 	}

@@ -236,9 +236,13 @@ func (m *monModel) refreshTelemetry() {
 
 	// Sample per-container telemetry and history rings.
 	activePIDs := make(map[int]bool, len(m.containers))
+	activeLogs := make(map[string]bool, len(m.containers))
 	for _, c := range m.containers {
 		pid := c.State.PID
 		activePIDs[pid] = true
+		if c.State.LogPath != "" {
+			activeLogs[c.State.LogPath] = true
+		}
 
 		if prev, ok := m.prevCPU[pid]; ok {
 			dtUsec := now.Sub(prev.at).Microseconds()
@@ -264,6 +268,11 @@ func (m *monModel) refreshTelemetry() {
 			delete(m.cpuPercent, pid)
 			delete(m.cpuHistory, pid)
 			delete(m.memHistory, pid)
+		}
+	}
+	for lp := range m.logCache {
+		if !activeLogs[lp] {
+			delete(m.logCache, lp)
 		}
 	}
 
@@ -301,23 +310,23 @@ func crashKey(cr CrashReport) string {
 	return fmt.Sprintf("%s|%d|%s", cr.Timestamp, cr.ContainerPID, cr.FailureReason)
 }
 
-// noteCrashes raises the alert banner for reports not seen before (newest first).
+// noteCrashes raises the alert banner for reports not seen before (newest first)
+// and bounds seenCrashes to currently retained reports so memory stays flat over long sessions.
 func (m *monModel) noteCrashes(crashes []CrashReport) {
 	fresh := 0
+	nextSeen := make(map[string]bool, len(crashes))
 	for _, cr := range crashes {
 		key := crashKey(cr)
+		nextSeen[key] = true
 		if m.seenCrashes[key] {
 			continue
 		}
-		if m.seenCrashes == nil {
-			m.seenCrashes = make(map[string]bool)
-		}
-		m.seenCrashes[key] = true
 		if fresh == 0 {
 			m.alert = cr
 		}
 		fresh++
 	}
+	m.seenCrashes = nextSeen
 	if fresh > 0 {
 		m.alertExtra = fresh - 1
 		m.alertUntil = m.now.Add(alertDuration)

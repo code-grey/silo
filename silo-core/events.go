@@ -101,7 +101,11 @@ func collectExitEvents() []CrashReport {
 	}
 	var events []CrashReport
 	for i := len(entries) - 1; i >= 0; i-- { // newest first
-		data, err := os.ReadFile(filepath.Join(dir, entries[i].Name()))
+		e := entries[i]
+		if e.IsDir() || !strings.HasPrefix(e.Name(), "event-") || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
 		if err != nil {
 			continue
 		}

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -214,10 +215,29 @@ func saveCrashReport(report CrashReport) {
 	}
 }
 
+const maxCrashReports = 200
+
+// parseCrashFilenameUnix extracts the unix seconds timestamp from "crash-<unix>-<pid>.json".
+func parseCrashFilenameUnix(name string) (int64, bool) {
+	if !strings.HasPrefix(name, "crash-") || !strings.HasSuffix(name, ".json") {
+		return 0, false
+	}
+	trimmed := strings.TrimSuffix(strings.TrimPrefix(name, "crash-"), ".json")
+	idx := strings.IndexByte(trimmed, '-')
+	if idx <= 0 {
+		return 0, false
+	}
+	ts, err := strconv.ParseInt(trimmed[:idx], 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return ts, true
+}
+
 // writeCrashReport is saveCrashReport without the trace line, for use inside the TUI.
 func writeCrashReport(report CrashReport) (string, error) {
 	crashesDir := filepath.Join(GetRuntimeDir(), "crashes")
-	if err := os.MkdirAll(crashesDir, 0755); err != nil {
+	if err := os.MkdirAll(crashesDir, 0700); err != nil {
 		return "", err
 	}
 
@@ -229,7 +249,39 @@ func writeCrashReport(report CrashReport) (string, error) {
 		return "", err
 	}
 
-	return filePath, os.WriteFile(filePath, data, 0644)
+	if err := os.WriteFile(filePath, data, 0600); err != nil {
+		return filePath, err
+	}
+
+	// Keep crashes/ bounded on disk (newest maxCrashReports files retained).
+	if entries, err := os.ReadDir(crashesDir); err == nil {
+		type crashFile struct {
+			name string
+			ts   int64
+		}
+		var files []crashFile
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			if ts, ok := parseCrashFilenameUnix(e.Name()); ok {
+				files = append(files, crashFile{name: e.Name(), ts: ts})
+			}
+		}
+		if len(files) > maxCrashReports {
+			sort.Slice(files, func(i, j int) bool {
+				if files[i].ts != files[j].ts {
+					return files[i].ts < files[j].ts
+				}
+				return files[i].name < files[j].name
+			})
+			for i := 0; i < len(files)-maxCrashReports; i++ {
+				_ = os.Remove(filepath.Join(crashesDir, files[i].name))
+			}
+		}
+	}
+
+	return filePath, nil
 }
 
 // readKeyValueFile parses whitespace-delimited `key value` files such as memory.events, pids.events, and cpu.stat.
