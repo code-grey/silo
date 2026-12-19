@@ -1,0 +1,175 @@
+{
+  "harness_git_revision": "5289d8c07c94a2f24d3fb7330e267be62f11a607",
+  "harness_git_short": "5289d8c",
+  "harness_dirty": false,
+  "harness_dirty_files": [],
+  "binary_path": "/home/codegrey/work/silo/silo",
+  "binary_size_bytes": 9728160,
+  "binary_sha256": "82e4c79e8932f8be768dd8b648f56ceb899eb3fd04235a86835f5308d032ecb1",
+  "binary_link_type": "static",
+  "embedded_git_revision": "5289d8c07c94a2f24d3fb7330e267be62f11a607",
+  "embedded_vcs_modified": false,
+  "compiler": "go1.27.5-X:nodwarf5",
+  "build_flags": [
+    "-buildmode=exe",
+    "-compiler=gc",
+    "-ldflags=\"-s -w\"",
+    "DefaultGODEBUG=tracebacklabels=0,x509sslcertoverrideplatform=0",
+    "CGO_ENABLED=0",
+    "GOARCH=amd64",
+    "GOEXPERIMENT=nodwarf5",
+    "GOOS=linux",
+    "GOAMD64=v1",
+    "vcs=git",
+    "vcs.revision=5289d8c07c94a2f24d3fb7330e267be62f11a607",
+    "vcs.time=2026-12-19T19:44:30Z",
+    "vcs.modified=false"
+  ],
+  "kernel": "7.3.9-300.fc45.x86_64",
+  "arch": "x86_64",
+  "cpu_model": "Intel(R) Pentium(R) CPU 4405U @ 2.10GHz",
+  "cpu_count": 4,
+  "mem_total_gib": 7.22,
+  "python_version": "3.15.3",
+  "suite": "kvm",
+  "timestamp_utc": "2026-12-19T20:00:13Z",
+  "strict": true,
+  "sessions": 3,
+  "warmup": 5,
+  "runs_per_session": 100,
+  "seeds": [
+    20261219,
+    20262228,
+    20263237
+  ],
+  "limits": {
+    "memory_mib": 64,
+    "memory_bytes": 67108864,
+    "pids": 50,
+    "cpus": 1.0,
+    "cpu_max": "100000 100000",
+    "network": "isolated",
+    "timeout_sec": 20.0
+  },
+  "summary_metrics": [
+    [
+      "boot_to_ready",
+      "boot_to_ready_ms"
+    ],
+    [
+      "full_exit",
+      "full_exit_ms"
+    ]
+  ],
+  "hash_check": {
+    "ok": true,
+    "expected": "82e4c79e8932f8be768dd8b648f56ceb899eb3fd04235a86835f5308d032ecb1",
+    "detail": "matches expected SHA-256"
+  },
+  "qemu_artifacts": {
+    "qemu_version": "QEMU emulator version 11.1.3 (qemu-11.1.3-1.fc45)",
+    "kernel_path": "/home/codegrey/.cache/silo-kvm-bench/vmlinuz-virt",
+    "kernel_bytes": 11744256,
+    "kernel_sha256": "65d640f2b04cfe36a714240a966071596b19fa60a0a9652ec76ab3a67993a823",
+    "initrd_fast_sha256": "61eae0e237ddeb15868a7dd66be866a9d2bd6928387e9574ee4979b88cbcdf33",
+    "initrd_barrier_sha256": "ee3d403cd87cc03adf0360ace63234677709d8c4143936d4b3236869fe5bde7e",
+    "busybox_sha256": "7da62d35e17190bb032a55c5e0390e0d832cb2f3f7fc5c4e83ae48fff471f2d6",
+    "ksm_run": "0",
+    "q35_argv": [
+      "qemu-system-x86_64",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-machine",
+      "q35,accel=kvm",
+      "-m",
+      "64M",
+      "-smp",
+      "1",
+      "-nodefaults",
+      "-no-user-config",
+      "-display",
+      "none",
+      "-serial",
+      "stdio",
+      "-no-reboot",
+      "-kernel",
+      "/home/codegrey/.cache/silo-kvm-bench/vmlinuz-virt",
+      "-initrd",
+      "/home/codegrey/.cache/silo-kvm-bench/bench-initrd-fast.cpio.gz",
+      "-nic",
+      "none",
+      "-append",
+      "console=ttyS0 quiet loglevel=0 panic=-1 rdinit=/init"
+    ],
+    "microvm_argv": [
+      "qemu-system-x86_64",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-machine",
+      "microvm,accel=kvm,pit=off,pic=off,rtc=off",
+      "-m",
+      "64M",
+      "-smp",
+      "1",
+      "-nodefaults",
+      "-no-user-config",
+      "-display",
+      "none",
+      "-serial",
+      "stdio",
+      "-no-reboot",
+      "-kernel",
+      "/home/codegrey/.cache/silo-kvm-bench/vmlinuz-virt",
+      "-initrd",
+      "/home/codegrey/.cache/silo-kvm-bench/bench-initrd-fast.cpio.gz",
+      "-nic",
+      "none",
+      "-append",
+      "console=ttyS0 quiet loglevel=0 panic=-1 rdinit=/init reboot=t"
+    ]
+  },
+  "engines": {
+    "silo": {
+      "version": "silo",
+      "transport": "cli",
+      "storage_driver": "overlayfs (kernel)",
+      "cache_verified": true,
+      "alpine_release": "3.21.3",
+      "busybox_sha256": "7da62d35e17190bb032a55c5e0390e0d832cb2f3f7fc5c4e83ae48fff471f2d6",
+      "loader_sha256": "a3f9d4664f494ffd08fec303e9ad8e20561befe4f307343a00638f8e741d51b1"
+    },
+    "qemu_kvm_q35": {
+      "version": "QEMU emulator version 11.1.3 (qemu-11.1.3-1.fc45)",
+      "transport": "serial-stdio",
+      "storage_driver": "initramfs",
+      "cache_verified": true,
+      "alpine_release": "3.21.3",
+      "busybox_sha256": "7da62d35e17190bb032a55c5e0390e0d832cb2f3f7fc5c4e83ae48fff471f2d6",
+      "loader_sha256": "a3f9d4664f494ffd08fec303e9ad8e20561befe4f307343a00638f8e741d51b1"
+    },
+    "qemu_kvm_microvm": {
+      "version": "QEMU emulator version 11.1.3 (qemu-11.1.3-1.fc45)",
+      "transport": "serial-stdio",
+      "storage_driver": "initramfs",
+      "cache_verified": true,
+      "alpine_release": "3.21.3",
+      "busybox_sha256": "7da62d35e17190bb032a55c5e0390e0d832cb2f3f7fc5c4e83ae48fff471f2d6",
+      "loader_sha256": "a3f9d4664f494ffd08fec303e9ad8e20561befe4f307343a00638f8e741d51b1"
+    }
+  },
+  "alpine_parity_check": {
+    "ok": true,
+    "detail": "QEMU initramfs built directly from Silo's cached Alpine BusyBox & loader"
+  },
+  "limit_checks": {
+    "silo": {
+      "memory_max": "67108864",
+      "pids_max": "50",
+      "cpu_max": "100000 100000",
+      "netns_isolated": true,
+      "ok": true
+    }
+  }
+}

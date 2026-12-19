@@ -1,0 +1,50 @@
+{
+  "overall": "FAIL",
+  "checks": [
+    {
+      "check": "clean_committed_build",
+      "status": "PASS",
+      "detail": "harness_dirty=False, embedded_vcs_modified=False"
+    },
+    {
+      "check": "binary_hash_verified",
+      "status": "PASS",
+      "detail": "matches expected SHA-256"
+    },
+    {
+      "check": "alpine_identity_parity",
+      "status": "PASS",
+      "detail": "QEMU initramfs built directly from Silo's cached Alpine BusyBox & loader"
+    },
+    {
+      "check": "effective_limits_verified",
+      "status": "PASS",
+      "detail": "silo=True"
+    },
+    {
+      "check": "warmups_all_passed",
+      "status": "PASS",
+      "detail": "warmup_attempts=45, warmup_failures=0"
+    },
+    {
+      "check": "equal_principal_sample_counts",
+      "status": "PASS",
+      "detail": "counts_per_session_workload=[100]"
+    },
+    {
+      "check": "no_invalid_attempt_status",
+      "status": "PASS",
+      "detail": "invalid_statuses=0"
+    },
+    {
+      "check": "memory_overlap_integrity",
+      "status": "FAIL",
+      "detail": "memory_samples=270, invalid_overlap=13"
+    },
+    {
+      "check": "zero_leftovers_after_recovery",
+      "status": "PASS",
+      "detail": "after_recovery_leftovers=0, cleanup_errors=0"
+    }
+  ]
+}
