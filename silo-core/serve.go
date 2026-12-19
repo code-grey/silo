@@ -6,8 +6,10 @@ import (
 	"crypto/subtle"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -33,6 +35,10 @@ const (
 	maxServeBodyBytes   = 1 << 20 // 1 MiB
 	maxServeOutputBytes = 1 << 20 // 1 MiB captured stdout/stderr per HTTP run
 	maxServeTimeout     = 60 * time.Second
+	maxServeSSEClients  = 32
+	sseSnapshotTTL      = 400 * time.Millisecond
+	sseWriteDeadline    = 3 * time.Second
+	imageSizeCacheTTL   = 30 * time.Second
 )
 
 // ServeConfig holds flags for `silo serve`.
@@ -119,10 +125,30 @@ func (lb *limitedBuffer) WasTruncated() bool {
 	return lb.truncated
 }
 
+type imageSizeCacheEntry struct {
+	modTime   time.Time
+	checkedAt time.Time
+	sizeBytes int64
+}
+
 type siloServer struct {
-	cfg ServeConfig
-	sem chan struct{}
-	mux *http.ServeMux
+	cfg          ServeConfig
+	sem          chan struct{}
+	sseSem       chan struct{}
+	mux          *http.ServeMux
+	shutdownCh   chan struct{}
+	shutdownOnce sync.Once
+
+	snapMu       sync.Mutex
+	snapCachedAt time.Time
+	snapJSON     []byte
+
+	imgMu    sync.Mutex
+	imgCache map[string]imageSizeCacheEntry
+}
+
+func (s *siloServer) signalShutdown() {
+	s.shutdownOnce.Do(func() { close(s.shutdownCh) })
 }
 
 func parseServeConfig(args []string) (ServeConfig, error) {
@@ -195,9 +221,12 @@ func parseServeConfig(args []string) (ServeConfig, error) {
 
 func newSiloServer(cfg ServeConfig) *siloServer {
 	s := &siloServer{
-		cfg: cfg,
-		sem: make(chan struct{}, cfg.MaxConcurrent),
-		mux: http.NewServeMux(),
+		cfg:        cfg,
+		sem:        make(chan struct{}, cfg.MaxConcurrent),
+		sseSem:     make(chan struct{}, maxServeSSEClients),
+		mux:        http.NewServeMux(),
+		shutdownCh: make(chan struct{}),
+		imgCache:   make(map[string]imageSizeCacheEntry),
 	}
 
 	s.mux.HandleFunc("GET /{$}", s.handleIndex)
@@ -217,7 +246,15 @@ func newSiloServer(cfg ServeConfig) *siloServer {
 }
 
 func (s *siloServer) Handler() http.Handler {
-	return s.mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				fmt.Fprintf(os.Stderr, "[silo:serve] panic recovered in %s %s: %v\n", r.Method, r.URL.Path, rec)
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+			}
+		}()
+		s.mux.ServeHTTP(w, r)
+	})
 }
 
 func (s *siloServer) withAuth(next http.HandlerFunc) http.HandlerFunc {
@@ -304,7 +341,7 @@ func readHostVitals() map[string]any {
 	return out
 }
 
-func (s *siloServer) healthPayload() map[string]any {
+func (s *siloServer) healthPayloadWithCount(activeCount int) map[string]any {
 	_, _, kernelRel := parseKernelVersion()
 	aaLabel, err := readTrimmedFile("/proc/self/attr/current")
 	if err != nil {
@@ -322,7 +359,7 @@ func (s *siloServer) healthPayload() map[string]any {
 		"runtime_dir":       GetRuntimeDir(),
 		"apparmor_label":    aaLabel,
 		"auth_required":     s.cfg.Token != "",
-		"active_containers": len(collectLiveContainers()),
+		"active_containers": activeCount,
 		"max_concurrent":    s.cfg.MaxConcurrent,
 		"in_flight_runs":    len(s.sem),
 		"default_memory":    s.cfg.DefaultMemory,
@@ -334,8 +371,33 @@ func (s *siloServer) healthPayload() map[string]any {
 	return payload
 }
 
+func (s *siloServer) healthPayload() map[string]any {
+	return s.healthPayloadWithCount(len(collectLiveContainers()))
+}
+
 func (s *siloServer) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.healthPayload())
+}
+
+func (s *siloServer) cachedImageSize(imgPath string) int64 {
+	var modTime time.Time
+	if info, err := os.Stat(imgPath); err == nil {
+		modTime = info.ModTime()
+	}
+	now := time.Now()
+	s.imgMu.Lock()
+	if ent, ok := s.imgCache[imgPath]; ok && ent.modTime.Equal(modTime) && now.Sub(ent.checkedAt) < imageSizeCacheTTL {
+		sz := ent.sizeBytes
+		s.imgMu.Unlock()
+		return sz
+	}
+	s.imgMu.Unlock()
+
+	sz, _ := getDirSize(imgPath)
+	s.imgMu.Lock()
+	s.imgCache[imgPath] = imageSizeCacheEntry{modTime: modTime, checkedAt: now, sizeBytes: sz}
+	s.imgMu.Unlock()
+	return sz
 }
 
 func (s *siloServer) handleImages(w http.ResponseWriter, _ *http.Request) {
@@ -346,7 +408,7 @@ func (s *siloServer) handleImages(w http.ResponseWriter, _ *http.Request) {
 		cached := isRootfsValid(filepath.Join(imgPath, "rootfs"))
 		var sz int64
 		if cached {
-			sz, _ = getDirSize(imgPath)
+			sz = s.cachedImageSize(imgPath)
 		}
 		imgType := "official"
 		if spec.ApkPackage != "" {
@@ -458,6 +520,9 @@ func buildServeRunArgs(req serveRunRequest, cfg ServeConfig, scriptPath string) 
 		}
 		cliArgs = append(cliArgs, "--pids", p)
 	}
+	if math.IsNaN(req.CPUs) || math.IsInf(req.CPUs, 0) || req.CPUs < 0 {
+		return nil, "", fmt.Errorf("invalid cpus value: must be a finite non-negative number")
+	}
 	if req.CPUs > 0 {
 		if req.CPUs > 64 {
 			return nil, "", fmt.Errorf("cpus value %.2f exceeds server max 64", req.CPUs)
@@ -513,8 +578,23 @@ func newestCrashSince(dir string, existing map[string]bool) *CrashReport {
 func (s *siloServer) handleRun(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxServeBodyBytes)
 	var req serveRunRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, serveRunResponse{Error: "invalid JSON body: " + err.Error()})
+		return
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		writeJSON(w, http.StatusBadRequest, serveRunResponse{Error: "invalid JSON body: unexpected trailing data"})
+		return
+	}
+
+	// Validate request parameters BEFORE consuming a concurrency slot or touching /tmp.
+	var placeholder string
+	if req.Code != "" {
+		placeholder = "__validate__"
+	}
+	if _, _, err := buildServeRunArgs(req, s.cfg, placeholder); err != nil {
+		writeJSON(w, http.StatusBadRequest, serveRunResponse{Error: err.Error()})
 		return
 	}
 
@@ -566,6 +646,14 @@ func (s *siloServer) handleRun(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, exe, cliArgs...)
+	// Send SIGTERM first so `silo run` can clean up cgroups/state/overlays gracefully before WaitDelay forces SIGKILL.
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return cmd.Process.Signal(syscall.SIGTERM)
+	}
+	cmd.WaitDelay = 3 * time.Second
 	cmd.Env = append(os.Environ(), "SILO_TEE_LOG=1")
 	if req.Stdin != "" {
 		cmd.Stdin = strings.NewReader(req.Stdin)
@@ -581,7 +669,8 @@ func (s *siloServer) handleRun(w http.ResponseWriter, r *http.Request) {
 
 	exitCode := 0
 	if runErr != nil {
-		if exitErr, ok := runErr.(*exec.ExitError); ok {
+		var exitErr *exec.ExitError
+		if errors.As(runErr, &exitErr) {
 			if ws, ok := exitErr.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
 				exitCode = 128 + int(ws.Signal())
 			} else {
@@ -592,6 +681,11 @@ func (s *siloServer) handleRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var crashRep *CrashReport
+	if exitCode != 0 {
+		crashRep = newestCrashSince(crashesDir, beforeCrashes)
+	}
+
 	resp := serveRunResponse{
 		Stdout:      stdoutBuf.String(),
 		Stderr:      stderrBuf.String(),
@@ -599,7 +693,7 @@ func (s *siloServer) handleRun(w http.ResponseWriter, r *http.Request) {
 		DurationMs:  dur.Milliseconds(),
 		Image:       targetImg,
 		Truncated:   stdoutBuf.WasTruncated() || stderrBuf.WasTruncated(),
-		CrashReport: newestCrashSince(crashesDir, beforeCrashes),
+		CrashReport: crashRep,
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -645,28 +739,67 @@ func (s *siloServer) handleContainerAction(action string) http.HandlerFunc {
 	}
 }
 
+func (s *siloServer) cachedStreamPayload() ([]byte, error) {
+	now := time.Now()
+	s.snapMu.Lock()
+	if s.snapJSON != nil && now.Sub(s.snapCachedAt) < sseSnapshotTTL {
+		cached := s.snapJSON
+		s.snapMu.Unlock()
+		return cached, nil
+	}
+	s.snapMu.Unlock()
+
+	snaps := collectLiveContainers()
+	views := make([]serveContainerView, 0, len(snaps))
+	for _, sn := range snaps {
+		views = append(views, serveContainerView{
+			LiveContainerSnapshot: sn,
+			LogTail:               readLogTail(sn.State.LogPath, 8),
+		})
+	}
+	payload := map[string]any{
+		"timestamp":  now.UTC().Format(time.RFC3339Nano),
+		"health":     s.healthPayloadWithCount(len(snaps)),
+		"containers": views,
+		"crashes":    collectRecentCrashes(15),
+		"endings":    collectExitEvents(),
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	s.snapMu.Lock()
+	s.snapJSON = data
+	s.snapCachedAt = now
+	s.snapMu.Unlock()
+	return data, nil
+}
+
 func (s *siloServer) handleStream(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "streaming unsupported"})
 		return
 	}
+	select {
+	case s.sseSem <- struct{}{}:
+		defer func() { <-s.sseSem }()
+	default:
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many concurrent stream subscribers"})
+		return
+	}
+
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
+	rc := http.NewResponseController(w)
 
 	sendSnapshot := func() error {
-		payload := map[string]any{
-			"timestamp":  time.Now().UTC().Format(time.RFC3339Nano),
-			"health":     s.healthPayload(),
-			"containers": snapshotContainersWithLogs(),
-			"crashes":    collectRecentCrashes(15),
-			"endings":    collectExitEvents(), // non-crash endings, for the border blink
-		}
-		data, err := json.Marshal(payload)
+		data, err := s.cachedStreamPayload()
 		if err != nil {
 			return err
 		}
+		_ = rc.SetWriteDeadline(time.Now().Add(sseWriteDeadline))
 		if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
 			return err
 		}
@@ -682,6 +815,8 @@ func (s *siloServer) handleStream(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-s.shutdownCh:
 			return
 		case <-ticker.C:
 			if err := sendSnapshot(); err != nil {
@@ -729,6 +864,10 @@ func runServe(args []string) int {
 		Addr:              cfg.Addr,
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		// WriteTimeout intentionally 0 so long-lived SSE /api/stream connections stay open;
+		// handleStream enforces per-frame write deadlines via http.ResponseController.
 	}
 
 	sigCh := make(chan os.Signal, 1)
@@ -745,9 +884,13 @@ func runServe(args []string) int {
 	select {
 	case sig := <-sigCh:
 		fmt.Fprintf(os.Stderr, "\n[silo:serve] Intercepted %v, shutting down...\n", sig)
+		// Close SSE streams promptly while still giving in-flight HTTP responses up to 5s to flush.
+		s.signalShutdown()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = httpSrv.Shutdown(ctx)
+		if err := httpSrv.Shutdown(ctx); err != nil {
+			_ = httpSrv.Close()
+		}
 		return 0
 	case err := <-errCh:
 		if err != nil && err != http.ErrServerClosed {

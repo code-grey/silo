@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -133,5 +134,67 @@ func TestLimitedBufferTruncation(t *testing.T) {
 	_, _ = lb.Write([]byte("7890abcd"))
 	if lb.String() != "12345678" || !lb.WasTruncated() {
 		t.Errorf("got (%q, truncated=%v), want (12345678, true)", lb.String(), lb.WasTruncated())
+	}
+}
+
+func TestServeHardeningAndCache(t *testing.T) {
+	cfg := ServeConfig{Addr: "127.0.0.1:0", MaxConcurrent: 2, DefaultTimeout: 5 * time.Second, DefaultMemory: "64m"}
+	srv := newSiloServer(cfg)
+	h := srv.Handler()
+
+	// Invalid CPUs (NaN, Inf, negative) must be rejected cleanly.
+	for _, bad := range []float64{-0.5, math.NaN(), math.Inf(1), math.Inf(-1)} {
+		if _, _, err := buildServeRunArgs(serveRunRequest{Image: "alpine", Code: "true", CPUs: bad}, cfg, "/tmp/x"); err == nil {
+			t.Errorf("expected error for cpus=%v", bad)
+		}
+	}
+
+	// Trailing garbage after JSON body must fail with 400.
+	reqTrail := httptest.NewRequest("POST", "/api/run", strings.NewReader(`{"image":"alpine","code":"true"}{"extra":1}`))
+	wTrail := httptest.NewRecorder()
+	h.ServeHTTP(wTrail, reqTrail)
+	if wTrail.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 for trailing JSON data, got %d", wTrail.Code)
+	}
+
+	// Validation happens before acquiring s.sem (fill s.sem to prove invalid request still returns 400, not 429).
+	srv.sem <- struct{}{}
+	srv.sem <- struct{}{}
+	reqBad := httptest.NewRequest("POST", "/api/run", strings.NewReader(`{"image":"nope","code":"true"}`))
+	wBad := httptest.NewRecorder()
+	h.ServeHTTP(wBad, reqBad)
+	if wBad.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 for unknown image even when server busy, got %d", wBad.Code)
+	}
+	<-srv.sem
+	<-srv.sem
+
+	// Shared SSE snapshot cache returns valid JSON and identical bytes within TTL.
+	b1, err := srv.cachedStreamPayload()
+	if err != nil || !strings.Contains(string(b1), `"active_containers"`) {
+		t.Fatalf("cachedStreamPayload failed: err=%v body=%s", err, string(b1))
+	}
+	b2, err := srv.cachedStreamPayload()
+	if err != nil || string(b1) != string(b2) {
+		t.Errorf("expected cached SSE snapshot reuse within TTL")
+	}
+
+	// Panic recovery middleware returns 500 JSON instead of crashing the server.
+	srv.mux.HandleFunc("GET /api/__panic_test", func(http.ResponseWriter, *http.Request) {
+		panic("boom")
+	})
+	wPan := httptest.NewRecorder()
+	h.ServeHTTP(wPan, httptest.NewRequest("GET", "/api/__panic_test", nil))
+	if wPan.Code != http.StatusInternalServerError || !strings.Contains(wPan.Body.String(), "internal server error") {
+		t.Errorf("expected 500 JSON on recovered panic, got code=%d body=%s", wPan.Code, wPan.Body.String())
+	}
+
+	// signalShutdown is idempotent.
+	srv.signalShutdown()
+	srv.signalShutdown()
+	select {
+	case <-srv.shutdownCh:
+	default:
+		t.Errorf("expected shutdownCh to be closed")
 	}
 }
