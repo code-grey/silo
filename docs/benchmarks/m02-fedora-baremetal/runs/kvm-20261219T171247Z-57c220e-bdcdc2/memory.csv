@@ -1,0 +1,10 @@
+runtime,trial,verified_live,state_registration_ms,workload_readiness_ms,tree_rss_mib,tree_pss_mib,cgroup_current_kib,memavail_drop_mib
+silo_alpine,1,true,72.920,95.921,8.96,8.94,332.0,0.11
+qemu_kvm_q35,1,true,null,1121.772,112.35,96.67,null,83.33
+qemu_kvm_microvm,1,true,null,2118.616,111.23,95.63,null,89.51
+silo_alpine,2,true,72.077,94.682,8.94,8.93,328.0,2.03
+qemu_kvm_q35,2,true,null,1131.982,112.32,96.65,null,86.85
+qemu_kvm_microvm,2,true,null,2047.686,111.38,95.80,null,84.75
+silo_alpine,3,true,43.992,66.881,9.03,9.02,412.0,0.64
+qemu_kvm_q35,3,true,null,1132.548,112.18,96.45,null,89.54
+qemu_kvm_microvm,3,true,null,2045.412,111.27,95.76,null,81.64

@@ -1,0 +1,7 @@
+phase_group,workload,metric,attempts,valid_ok,failures,timeouts,failure_rate_pct,min_ms,mean_ms,p50_ms,p95_ms,p99_ms,max_ms,stddev_ms
+cached_exec,qemu_kvm_microvm,boot_to_ready,100,100,0,0,0.00,2007.095,2017.947,2016.177,2033.610,null,2084.554,9.556
+cached_exec,qemu_kvm_microvm,full_exit,100,100,0,0,0.00,2036.686,2049.861,2047.872,2064.276,null,2111.816,9.911
+cached_exec,qemu_kvm_q35,boot_to_ready,100,98,2,0,2.00,1078.581,1092.464,1091.524,1098.764,null,1126.713,5.791
+cached_exec,qemu_kvm_q35,full_exit,100,98,2,0,2.00,1107.260,1117.037,1116.182,1125.096,null,1149.256,6.256
+cached_exec,silo_alpine,boot_to_ready,100,100,0,0,0.00,40.327,43.873,43.492,48.576,null,50.135,2.262
+cached_exec,silo_alpine,full_exit,100,100,0,0,0.00,47.943,51.598,51.218,56.421,null,57.670,2.261
