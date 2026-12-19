@@ -305,7 +305,7 @@ class BarrierJob:
             assert self.proc and self.proc.stdout
             pending = bytearray()
             while True:
-                chunk = self.proc.stdout.read1(4096)
+                chunk = self.proc.stdout.read(4096)
                 if not chunk:
                     break
                 self.stdout_buf.extend(chunk)
@@ -320,7 +320,7 @@ class BarrierJob:
         def _read_err() -> None:
             assert self.proc and self.proc.stderr
             while True:
-                chunk = self.proc.stderr.read1(4096)
+                chunk = self.proc.stderr.read(4096)
                 if not chunk:
                     break
                 self.stderr_buf.extend(chunk)
