@@ -1698,7 +1698,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--pids", type=int, default=50)
         sp.add_argument("--cpus", type=float, default=1.0)
         sp.add_argument("--timeout", type=float, default=20.0)
-        sp.add_argument("--ext-image", default=os.environ.get("EXT_IMAGE", "docker.io/library/alpine:3.21"))
+        sp.add_argument("--ext-image", default=os.environ.get("EXT_IMAGE", "docker.io/library/alpine:3.21.3"))
         sp.add_argument("--engines", default="silo,podman")
         sp.add_argument("--port", type=int, default=int(os.environ.get("SILO_BENCH_PORT", "18089")))
         sp.add_argument("--cache-dir", default=os.environ.get("KVM_CACHE_DIR", os.path.expanduser("~/.cache/silo-kvm-bench")))
