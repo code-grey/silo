@@ -469,11 +469,18 @@ if qemu-system-x86_64 -machine microvm,help >/dev/null 2>&1; then
 fi
 
 # Verify QEMU boots cleanly ONCE before timing so silent config errors fail loudly!
+# Use </dev/null and temp-file capture (QEMU -serial stdio can misbehave when stdin is a TTY or stdout is a cmdsub pipe).
 # Also verify guest Alpine version from inside the QEMU initramfs.
 echo "  Running QEMU q35 preflight smoke check..."
 build_qemu_args q35 "$INITRD_FAST"
-if ! qtest_out="$(timeout 20 "${QEMU_ARGS[@]}" 2>&1)" || [[ "$qtest_out" != *"$READY_MARKER"* ]]; then
-  echo "[ERROR] QEMU q35 self-test failed before benchmarking:" >&2
+qtest_file="$TMPDIR_BENCH/qtest-q35.out"
+set +e
+timeout 20 "${QEMU_ARGS[@]}" </dev/null >"$qtest_file" 2>&1
+qtest_rc=$?
+set -e
+qtest_out="$(tr -d '\r' <"$qtest_file")"
+if [ "$qtest_rc" -ne 0 ] || [[ "$qtest_out" != *"$READY_MARKER"* ]]; then
+  echo "[ERROR] QEMU q35 self-test failed before benchmarking (rc=$qtest_rc):" >&2
   printf '%s\n' "$qtest_out" >&2
   exit 1
 fi
@@ -483,8 +490,14 @@ echo "  ✓ q35 booted and emitted $READY_MARKER (alpine=$QEMU_ALPINE)"
 if [ "$HAS_MICROVM" -eq 1 ]; then
   echo "  Running QEMU microvm preflight smoke check..."
   build_qemu_args microvm "$INITRD_FAST"
-  if ! mtest_out="$(timeout 20 "${QEMU_ARGS[@]}" 2>&1)" || [[ "$mtest_out" != *"$READY_MARKER"* ]]; then
-    echo "[WARN] QEMU microvm self-test failed; disabling microvm rows. Output:" >&2
+  mtest_file="$TMPDIR_BENCH/qtest-microvm.out"
+  set +e
+  timeout 20 "${QEMU_ARGS[@]}" </dev/null >"$mtest_file" 2>&1
+  mtest_rc=$?
+  set -e
+  mtest_out="$(tr -d '\r' <"$mtest_file")"
+  if [ "$mtest_rc" -ne 0 ] || [[ "$mtest_out" != *"$READY_MARKER"* ]]; then
+    echo "[WARN] QEMU microvm self-test failed (rc=$mtest_rc); disabling microvm rows. Output:" >&2
     printf '%s\n' "$mtest_out" >&2
     HAS_MICROVM=0
   else
@@ -575,8 +588,9 @@ run_exec_attempt() {
   local t0 t_ready t_exit rc saw=0
   t0="$(mono_ns)"
   set +e
-  timeout "$TIMEOUT_SEC" "$@" 2>"$err_f" | {
+  timeout "$TIMEOUT_SEC" "$@" </dev/null 2>"$err_f" | {
     while IFS= read -r line; do
+      line="${line%$'\r'}"
       if [ "$saw" -eq 0 ] && [[ "$line" == *"$READY_MARKER"* ]]; then
         saw=1
         mono_ns >"$ts_f"
@@ -609,10 +623,10 @@ ATTEMPTS_CSV="$RUN_DIR/attempts.csv"
 echo "order,phase_group,workload,attempt,status,boot_to_ready_ms,full_exit_ms,exit_code,reason" >"$ATTEMPTS_CSV"
 
 for _ in $(seq 1 "$WARMUP"); do
-  SILO_RUNTIME_DIR="$SILO_RT" "$BIN" run --image alpine -m "${MEM_MIB}m" --pids "$PIDS_LIMIT" --cpus "$CPUS_LIMIT" /bin/sh -c "echo $READY_MARKER" >/dev/null 2>&1 || true
-  build_qemu_args q35 "$INITRD_FAST"; timeout "$TIMEOUT_SEC" "${QEMU_ARGS[@]}" >/dev/null 2>&1 || true
+  SILO_RUNTIME_DIR="$SILO_RT" "$BIN" run --image alpine -m "${MEM_MIB}m" --pids "$PIDS_LIMIT" --cpus "$CPUS_LIMIT" /bin/sh -c "echo $READY_MARKER" </dev/null >/dev/null 2>&1 || true
+  build_qemu_args q35 "$INITRD_FAST"; timeout "$TIMEOUT_SEC" "${QEMU_ARGS[@]}" </dev/null >/dev/null 2>&1 || true
   if [ "$HAS_MICROVM" -eq 1 ]; then
-    build_qemu_args microvm "$INITRD_FAST"; timeout "$TIMEOUT_SEC" "${QEMU_ARGS[@]}" >/dev/null 2>&1 || true
+    build_qemu_args microvm "$INITRD_FAST"; timeout "$TIMEOUT_SEC" "${QEMU_ARGS[@]}" </dev/null >/dev/null 2>&1 || true
   fi
 done
 
@@ -669,7 +683,7 @@ measure_one_idle() {
   local before after t0 t_ready="" t_state="null" pid rss pss cg_cur="null" alive="false"
   before="$(read_memavail_kb)"
   t0="$(mono_ns)"
-  "$@" >"$out_f" 2>/dev/null &
+  "$@" </dev/null >"$out_f" 2>/dev/null &
   pid=$!
   echo "$pid" >>"$TRACKED_PIDS"
   local cpid=0 cg=""
@@ -736,7 +750,7 @@ measure_burst_wave() {
     local of="$TMPDIR_BENCH/bw-$rt-$conc-$tr-$j.out"
     : >"$of"
     outs+=("$of")
-    "$@" >"$of" 2>/dev/null &
+    "$@" </dev/null >"$of" 2>/dev/null &
     local p=$!
     pids+=("$p")
     echo "$p" >>"$TRACKED_PIDS"
