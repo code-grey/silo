@@ -8,6 +8,7 @@ set -euo pipefail
 #
 # Usage:
 #   ./scripts/bench_kvm.sh
+#   ./scripts/bench_kvm.sh --smoke
 #   ./scripts/bench_kvm.sh --regen docs/benchmarks/runs/kvm-...
 #
 # Key env overrides:
@@ -26,9 +27,14 @@ OUT_DIR="${BENCH_OUT_DIR:-$REPO_ROOT/docs/benchmarks}"
 CACHE_DIR="${KVM_CACHE_DIR:-$HOME/.cache/silo-kvm-bench}"
 REGEN_DIR=""
 EXPECTED_SHA="${EXPECTED_SILO_SHA256:-}"
+SMOKE_MODE=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    --smoke)
+      SMOKE_MODE=1
+      shift
+      ;;
     --regen)
       [ $# -ge 2 ] || { echo "[ERROR] --regen requires a run directory" >&2; exit 1; }
       REGEN_DIR="$2"
@@ -40,7 +46,7 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     -h|--help)
-      echo "Usage: $0 [--regen <run_dir>] [--expected-sha256 <hex>]"
+      echo "Usage: $0 [--smoke] [--regen <run_dir>] [--expected-sha256 <hex>]"
       exit 0
       ;;
     *)
@@ -57,12 +63,20 @@ for tool in awk date stat mktemp cpio gzip curl timeout jq perl sha256sum; do
   fi
 done
 
-RUNS="${KVM_RUNS:-100}"
-WARMUP="${KVM_WARMUP:-5}"
+if [ "$SMOKE_MODE" -eq 1 ]; then
+  RUNS="${KVM_RUNS:-5}"
+  WARMUP="${KVM_WARMUP:-1}"
+  IDLE_TRIALS="${KVM_IDLE_TRIALS:-1}"
+  BURST_TRIALS="${KVM_BURST_TRIALS:-1}"
+  CONC_LEVELS="${KVM_CONCURRENCY_LEVELS:-1 2}"
+else
+  RUNS="${KVM_RUNS:-100}"
+  WARMUP="${KVM_WARMUP:-5}"
+  IDLE_TRIALS="${KVM_IDLE_TRIALS:-3}"
+  BURST_TRIALS="${KVM_BURST_TRIALS:-3}"
+  CONC_LEVELS="${KVM_CONCURRENCY_LEVELS:-1 5 10}"
+fi
 SEED="${KVM_SEED:-20261219}"
-IDLE_TRIALS="${KVM_IDLE_TRIALS:-3}"
-BURST_TRIALS="${KVM_BURST_TRIALS:-3}"
-CONC_LEVELS="${KVM_CONCURRENCY_LEVELS:-1 5 10}"
 MEM_MIB="${KVM_MEM_MIB:-64}"
 MEM_BYTES=$((MEM_MIB * 1024 * 1024))
 PIDS_LIMIT="${KVM_PIDS:-50}"
@@ -430,6 +444,7 @@ build_tiny_initrd() {
 mount -t proc proc /proc 2>/dev/null || true
 mount -t sysfs sysfs /sys 2>/dev/null || true
 mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+[ -f /etc/alpine-release ] && echo "ALPINE_RELEASE=\$(cat /etc/alpine-release)"
 echo $READY_MARKER
 EOF
   if [ "$sleep_secs" -gt 0 ]; then
@@ -454,18 +469,26 @@ if qemu-system-x86_64 -machine microvm,help >/dev/null 2>&1; then
 fi
 
 # Verify QEMU boots cleanly ONCE before timing so silent config errors fail loudly!
+# Also verify guest Alpine version from inside the QEMU initramfs.
+echo "  Running QEMU q35 preflight smoke check..."
 build_qemu_args q35 "$INITRD_FAST"
 if ! qtest_out="$(timeout 20 "${QEMU_ARGS[@]}" 2>&1)" || [[ "$qtest_out" != *"$READY_MARKER"* ]]; then
   echo "[ERROR] QEMU q35 self-test failed before benchmarking:" >&2
   printf '%s\n' "$qtest_out" >&2
   exit 1
 fi
+QEMU_ALPINE="$(printf '%s\n' "$qtest_out" | awk '/^ALPINE_RELEASE=/{sub(/^ALPINE_RELEASE=/,""); print; exit}' | tr -d '\r\n')"
+[ -z "$QEMU_ALPINE" ] && QEMU_ALPINE="unknown"
+echo "  ✓ q35 booted and emitted $READY_MARKER (alpine=$QEMU_ALPINE)"
 if [ "$HAS_MICROVM" -eq 1 ]; then
+  echo "  Running QEMU microvm preflight smoke check..."
   build_qemu_args microvm "$INITRD_FAST"
   if ! mtest_out="$(timeout 20 "${QEMU_ARGS[@]}" 2>&1)" || [[ "$mtest_out" != *"$READY_MARKER"* ]]; then
     echo "[WARN] QEMU microvm self-test failed; disabling microvm rows. Output:" >&2
     printf '%s\n' "$mtest_out" >&2
     HAS_MICROVM=0
+  else
+    echo "  ✓ microvm booted and emitted $READY_MARKER"
   fi
 fi
 
@@ -795,8 +818,8 @@ SILO_TOT_MIB="$(awk -v a="$SILO_BIN_MIB" -v b="$SILO_ROOTFS_MIB" 'BEGIN{printf "
 QEMU_TOT_MIB="$(awk -v a="$QEMU_BIN_MIB" -v b="$KERN_MIB" -v c="$INITRD_MIB" 'BEGIN{printf "%.1f", a+b+c}')"
 ARTIFACTS_JSON="$(jq -nc \
   --arg sbin "${SILO_BIN_MIB} MiB" --arg sg "Alpine rootfs (~${SILO_ROOTFS_MIB} MiB)" --arg st "~${SILO_TOT_MIB} MiB" --arg salp "$SILO_ALPINE" \
-  --arg qbin "${QEMU_BIN_MIB} MiB" --arg qg "vmlinuz-virt (${KERN_MIB} MiB) + initrd (${INITRD_MIB} MiB)" --arg qt "~${QEMU_TOT_MIB} MiB" \
-  '[{runtime:"silo",binary:$sbin,guest:$sg,total:$st,alpine_release:$salp},{runtime:"qemu-kvm",binary:$qbin,guest:$qg,total:$qt,alpine_release:$salp}]')"
+  --arg qbin "${QEMU_BIN_MIB} MiB" --arg qg "vmlinuz-virt (${KERN_MIB} MiB) + initrd (${INITRD_MIB} MiB)" --arg qt "~${QEMU_TOT_MIB} MiB" --arg qalp "$QEMU_ALPINE" \
+  '[{runtime:"silo",binary:$sbin,guest:$sg,total:$st,alpine_release:$salp},{runtime:"qemu-kvm",binary:$qbin,guest:$qg,total:$qt,alpine_release:$qalp}]')"
 
 jq -nc \
   --arg ts "$TIMESTAMP_UTC" --arg sha "$GIT_FULL_SHA" --argjson dirty "$GIT_DIRTY" --argjson dfiles "$DIRTY_JSON" \
