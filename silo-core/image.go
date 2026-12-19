@@ -597,6 +597,8 @@ func synthesizeLanguageImage(baseRootfs, targetRootfs, apkPkg string) error {
 		resolvSrc, err = os.ReadFile("/etc/resolv.conf")
 	}
 	if err == nil {
+		// Unlink first so we never write through a pre-existing symlink to the host.
+		_ = os.Remove(resolvDst)
 		_ = os.WriteFile(resolvDst, resolvSrc, 0644)
 	}
 

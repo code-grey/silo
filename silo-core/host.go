@@ -449,8 +449,10 @@ func run(cfg *RunConfig) (code int) {
 		if mappedPath, inVol := mapHostPayloadToVolume(targetPayload, cfg.Volumes); inVol {
 			childArgs[0] = mappedPath
 		} else {
-			_, inRootfs := os.Stat(filepath.Join(baseRootfs, targetPayload))
-			if inRootfs != nil || strings.HasPrefix(targetPayload, ".") || !filepath.IsAbs(targetPayload) {
+			// Resolve absolute symlinks (e.g. Alpine /bin/sh -> /bin/busybox) inside baseRootfs,
+			// never against the host filesystem, so hosts lacking /bin/busybox don't overwrite the container shell.
+			inRootfs := filepath.IsAbs(targetPayload) && !strings.HasPrefix(targetPayload, ".") && rootfsFileExists(baseRootfs, targetPayload)
+			if !inRootfs {
 				injectedPath, err := overlay.InjectPayload(targetPayload)
 				if err != nil {
 					fmt.Fprintf(os.Stderr, "Silo Error: Failed to inject host payload '%s': %v\n", targetPayload, err)

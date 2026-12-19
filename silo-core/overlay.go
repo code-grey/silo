@@ -114,8 +114,8 @@ func (o *OverlayFS) Cleanup() error {
 	_ = syscall.Unmount(o.MergedDir, syscall.MNT_DETACH)
 
 	// Step 2: Safely remove the ephemeral upper and work scratch spaces
-	_ = os.RemoveAll(o.UpperDir)
-	_ = os.RemoveAll(o.WorkDir)
+	_ = removeAllSafe(o.UpperDir)
+	_ = removeAllSafe(o.WorkDir)
 
 	// Step 3: Remove mergedDir non-recursively. If a mount is still attached,
 	// os.Remove will safely fail with EBUSY instead of traversing and deleting host files.
