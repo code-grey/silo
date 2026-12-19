@@ -109,15 +109,65 @@ func GetImagesDir() string {
 	return "/tmp/silo/images"
 }
 
-// isRootfsValid checks if the given directory contains a runnable shell binary
-func isRootfsValid(dir string) bool {
-	if _, err := os.Stat(filepath.Join(dir, "bin", "sh")); err == nil {
-		return true
-	}
-	if _, err := os.Stat(filepath.Join(dir, "bin", "bash")); err == nil {
-		return true
+// rootfsFileExists resolves relPath relative to root, re-anchoring absolute symlinks
+// inside root (matching post-pivot_root container lookup) rather than following them onto the host.
+func rootfsFileExists(root, relPath string) bool {
+	cleanRoot := filepath.Clean(root)
+	curRel := strings.TrimLeft(filepath.Clean(relPath), string(filepath.Separator))
+	for hops := 0; hops < 16; hops++ {
+		if curRel == "" || curRel == "." || curRel == ".." || strings.HasPrefix(curRel, ".."+string(filepath.Separator)) {
+			return false
+		}
+		parts := strings.Split(curRel, string(filepath.Separator))
+		curPath := cleanRoot
+		followed := false
+		for i, part := range parts {
+			if part == "" || part == "." {
+				continue
+			}
+			nextPath := filepath.Join(curPath, part)
+			info, err := os.Lstat(nextPath)
+			if err != nil {
+				return false
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				target, err := os.Readlink(nextPath)
+				if err != nil {
+					return false
+				}
+				rem := strings.Join(parts[i+1:], string(filepath.Separator))
+				var joined string
+				if filepath.IsAbs(target) {
+					joined = filepath.Join(strings.TrimLeft(filepath.Clean(target), string(filepath.Separator)), rem)
+				} else {
+					parentRel, err := filepath.Rel(cleanRoot, curPath)
+					if err != nil {
+						return false
+					}
+					joined = filepath.Clean(filepath.Join(parentRel, target, rem))
+				}
+				if joined == ".." || strings.HasPrefix(joined, ".."+string(filepath.Separator)) {
+					return false
+				}
+				curRel = strings.TrimLeft(joined, string(filepath.Separator))
+				followed = true
+				break
+			}
+			curPath = nextPath
+			if i == len(parts)-1 {
+				return info.Mode().IsRegular()
+			}
+		}
+		if !followed {
+			return false
+		}
 	}
 	return false
+}
+
+// isRootfsValid checks if the given directory contains a runnable shell binary inside rootfs.
+func isRootfsValid(dir string) bool {
+	return rootfsFileExists(dir, "bin/sh") || rootfsFileExists(dir, "bin/bash")
 }
 
 // validateImageName enforces safe single-segment image names without path traversal.

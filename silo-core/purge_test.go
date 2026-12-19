@@ -334,6 +334,32 @@ func TestExtractTarSecureBlocksEscapeAndExtractsValid(t *testing.T) {
 			t.Fatalf("expected extracted rootfs to pass isRootfsValid")
 		}
 	})
+	t.Run("Resolves_absolute_shell_symlink_inside_rootfs", func(t *testing.T) {
+		root := t.TempDir()
+		binDir := filepath.Join(root, "bin")
+		if err := os.MkdirAll(binDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		// Name does not exist on the host, simulating Fedora lacking /bin/busybox.
+		if err := os.WriteFile(filepath.Join(binDir, "silo-fake-busybox"), []byte("elf"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("/bin/silo-fake-busybox", filepath.Join(binDir, "sh")); err != nil {
+			t.Fatal(err)
+		}
+		if !isRootfsValid(root) {
+			t.Fatalf("expected rootfs with absolute symlink to in-rootfs shell to pass isRootfsValid")
+		}
+
+		// Dangling absolute symlink inside rootfs must still fail.
+		badRoot := t.TempDir()
+		badBin := filepath.Join(badRoot, "bin")
+		_ = os.MkdirAll(badBin, 0755)
+		_ = os.Symlink("/bin/sh", filepath.Join(badBin, "sh"))
+		if isRootfsValid(badRoot) {
+			t.Fatalf("expected self-referential /bin/sh symlink to fail isRootfsValid")
+		}
+	})
 }
 
 func TestPurgeInactiveDirEntriesSkipsActive(t *testing.T) {

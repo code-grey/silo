@@ -1,0 +1,6 @@
+workload,runs,failures,min_ms,mean_ms,p50_ms,p95_ms,p99_ms,max_ms,stddev_ms
+silo_api_alpine_true,20,0,69.53,191.18,89.28,705.33,727.60,733.17,219.88
+silo_api_alpine_echo,20,0,69.56,187.19,90.66,757.25,890.46,923.76,250.04
+podman_api_alpine_true,20,0,460.71,1182.61,1513.63,1740.78,2133.40,2231.56,577.90
+podman_api_alpine_echo_logs,20,0,476.08,671.80,518.83,1532.15,1593.95,1609.40,350.42
+podman_detach_cli_true,20,0,480.50,1109.37,792.73,1931.40,2049.88,2079.50,613.81
