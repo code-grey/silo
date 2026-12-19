@@ -1,0 +1,7 @@
+workload,metric,runs,failures,min_ms,mean_ms,p50_ms,p95_ms,p99_ms,max_ms,stddev_ms
+silo_alpine,boot_to_ready,20,0,35.05,37.83,37.50,42.21,43.24,43.50,2.25
+silo_alpine,full_exit,20,0,40.42,43.16,42.70,48.44,48.56,48.59,2.50
+qemu_kvm_q35,boot_to_ready,20,20,0.00,0.00,0.00,0.00,0.00,0.00,0.00
+qemu_kvm_q35,full_exit,20,20,0.00,0.00,0.00,0.00,0.00,0.00,0.00
+qemu_kvm_microvm,boot_to_ready,20,20,0.00,0.00,0.00,0.00,0.00,0.00,0.00
+qemu_kvm_microvm,full_exit,20,20,0.00,0.00,0.00,0.00,0.00,0.00,0.00
