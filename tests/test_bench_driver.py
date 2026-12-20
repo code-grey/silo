@@ -8,8 +8,10 @@ import csv
 import json
 import os
 import struct
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -141,6 +143,7 @@ class TestStrictValidation(unittest.TestCase):
         cbody = json.dumps({"Id": "abc123def456"}).encode()
         lbody = _frame(1, b"BENCH_OK\n")
         self.assertEqual(bl.validate_podman_api_result(201, cbody, 204, 200, b"0\n", 200, lbody, 204, "BENCH_OK")[0], "ok")
+        self.assertEqual(bl.validate_podman_api_result(201, cbody, 304, 200, b"0\n", 200, lbody, 204, "BENCH_OK")[0], "fail")  # must be fresh start (204), not already-running (304)
         self.assertEqual(bl.validate_podman_api_result(500, cbody, 204, 200, b"0", 200, lbody, 204, "BENCH_OK")[0], "fail")
         self.assertEqual(bl.validate_podman_api_result(201, b"{}", 204, 200, b"0", 200, lbody, 204, "BENCH_OK")[0], "fail")
         self.assertEqual(bl.validate_podman_api_result(201, cbody, 500, 200, b"0", 200, lbody, 204, "BENCH_OK")[0], "fail")
@@ -177,45 +180,245 @@ class TestStrictValidation(unittest.TestCase):
     def test_qemu_argv_preserves_append_single_element(self) -> None:
         argv = bd.build_qemu_argv("q35", "/k", "/i", 64)
         idx = argv.index("-append")
-        self.assertEqual(argv[idx + 1], "console=ttyS0 quiet loglevel=0 panic=-1 rdinit=/init")
+        self.assertEqual(argv[idx + 1], "console=ttyS0 loglevel=3 panic=-1 rdinit=/init")
+        cidx = argv.index("-chardev")
+        self.assertEqual(argv[cidx + 1], "stdio,id=ser0,signal=off")
+        self.assertEqual(argv[argv.index("-serial") + 1], "chardev:ser0")
+
+        margv = bd.build_qemu_argv("microvm", "/k", "/i", 64)
+        self.assertEqual(margv[margv.index("-append") + 1], "console=ttyS0 loglevel=3 panic=-1 rdinit=/init reboot=t")
+
+    def test_classify_kvm_failure_all_classes(self) -> None:
+        self.assertEqual(bd.bl.classify_kvm_failure(0, False, b"BENCH_READY\r\n", b"", "pipe_err"), "comm_failure")
+        self.assertEqual(bd.bl.classify_kvm_failure(None, True, b"", b""), "timeout")
+        self.assertEqual(bd.bl.classify_kvm_failure(1, False, b"", b"qemu: cannot allocate memory"), "insufficient_resources")
+        self.assertEqual(bd.bl.classify_kvm_failure(0, False, b"Kernel panic - not syncing: VFS", b""), "boot_failure")
+        self.assertEqual(bd.bl.classify_kvm_failure(2, False, b"BENCH_READY\n", b""), "nonzero_exit")
+        self.assertEqual(bd.bl.classify_kvm_failure(0, False, b"", b""), "premature_exit")
+        self.assertEqual(bd.bl.classify_kvm_failure(0, False, b"booting...\n", b""), "missing_marker")
+        self.assertEqual(bd.bl.classify_kvm_failure(0, False, b"boot\r\nBENCH_READY\r\n", b""), "ok")
+
+    def test_barrier_job_premature_exit_wakes_immediately_and_captures_trailing(self) -> None:
+        jb = bd.BarrierJob([sys.executable, "-c", "import sys; sys.stdout.write('oops'); sys.stderr.write('err'); sys.exit(0)"], None)
+        jb.start()
+        t0 = time.monotonic()
+        ready = jb.wait_ready(10.0)
+        elapsed = time.monotonic() - t0
+        self.assertFalse(ready)
+        self.assertLess(elapsed, 2.0)  # woke immediately on EOF, did not block 10s
+        ok = jb.finish(5.0)
+        self.assertFalse(ok)
+        self.assertEqual(bytes(jb.stdout_buf), b"oops")
+        self.assertEqual(bytes(jb.stderr_buf), b"err")
+
+    def test_barrier_job_release_marker_ack(self) -> None:
+        script = "import sys; print('BENCH_READY', flush=True); sys.stdin.readline(); print('BENCH_RELEASED', flush=True)"
+        jb = bd.BarrierJob([sys.executable, "-c", script], None, marker="BENCH_READY", released_marker="BENCH_RELEASED")
+        jb.start()
+        self.assertTrue(jb.wait_ready(5.0))
+        self.assertTrue(jb.release())
+        self.assertTrue(jb.finish(5.0))
+        self.assertIsNotNone(jb.released_ns)
+
+    def test_collect_tree_mem_kb_5tuple_and_invalid_pid(self) -> None:
+        rss, pss, pids, complete, note = bl.collect_tree_mem_kb([99999999])
+        self.assertIsNone(rss)
+        self.assertIsNone(pss)
+        self.assertEqual(pids, [99999999])
+        self.assertFalse(complete)
+        self.assertIn("state_None", note)
+
+        rss_e, pss_e, pids_e, comp_e, note_e = bl.collect_tree_mem_kb([])
+        self.assertIsNone(rss_e)
+        self.assertIsNone(pss_e)
+        self.assertEqual(pids_e, [])
+        self.assertFalse(comp_e)
+        self.assertEqual(note_e, "no_root_pids")
+
+        rss_s, pss_s, pids_s, comp_s, note_s = bl.collect_tree_mem_kb([os.getpid()])
+        self.assertIn(os.getpid(), pids_s)
+        self.assertIsNotNone(rss_s)
+        self.assertIsInstance(comp_s, bool)
+        self.assertIsInstance(note_s, str)
+
+    def test_pid_alive_rejects_zombie(self) -> None:
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        # Wait briefly until process exits and becomes zombie before reaping
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and bl.read_proc_state(proc.pid) != "Z":
+            time.sleep(0.01)
+        if bl.read_proc_state(proc.pid) == "Z":
+            self.assertFalse(bl.pid_alive_with_ticks(proc.pid, None, reject_zombie=True))
+        proc.wait(timeout=5)
+        self.assertFalse(bl.pid_alive_with_ticks(proc.pid, None, reject_zombie=True))
+
+    def _write_valid_run_dir(self, rdir: str) -> None:
+        sha64 = "a" * 64
+        meta = {
+            "suite": "cli",
+            "timestamp_utc": "2026-12-20T00:00:00Z",
+            "harness_git_revision": "1234567890abcdef",
+            "harness_dirty": False,
+            "embedded_git_revision": "1234567890abcdef",
+            "embedded_vcs_modified": False,
+            "binary_sha256": sha64,
+            "binary_size_bytes": 100,
+            "binary_link_type": "static",
+            "compiler": "go1.27.4",
+            "build_flags": ["CGO_ENABLED=0"],
+            "kernel": "6.8.0",
+            "arch": "x86_64",
+            "cpu_model": "Test",
+            "cpu_count": 4,
+            "mem_total_gib": 8.0,
+            "strict": True,
+            "sessions": 1,
+            "seeds": [20261219],
+            "warmup": 1,
+            "runs_per_session": 2,
+            "limits": {"memory_mib": 64, "memory_bytes": 67108864, "pids": 50, "cpus": 1.0, "cpu_max": "100000 100000", "network": "isolated"},
+            "hash_check": {"ok": True, "expected": sha64, "detail": "matches expected SHA-256"},
+            "alpine_parity_check": {"ok": True, "detail": "ok"},
+            "limit_checks": {"silo": {"memory_max": "67108864", "pids_max": "50", "cpu_max": "100000 100000", "netns_isolated": True, "ok": True}},
+            "engines": {"silo": {"version": "v0.4.3", "alpine_release": "3.21.3", "cache_verified": True}},
+            "summary_metrics": [["total_ms", "total_ms"]],
+        }
+        os.makedirs(os.path.join(rdir, "schedules"), exist_ok=True)
+        with open(os.path.join(rdir, "metadata.json"), "w") as f:
+            json.dump(meta, f)
+        with open(os.path.join(rdir, "schedules", "session-1.json"), "w") as f:
+            json.dump({
+                "session": 1,
+                "seed": 20261219,
+                "sequential": [["silo_alpine_echo", 1], ["silo_alpine_echo", 2]],
+                "memory_waves": [[2, "silo", 1]],
+                "throughput_waves": [[2, "silo", 1]],
+            }, f)
+        with open(os.path.join(rdir, "warmups.csv"), "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["session", "workload", "warmup_idx", "status", "exit_code", "total_ms", "reason"])
+            w.writerow([1, "silo_alpine_echo", 1, "ok", 0, 10.0, ""])
+        with open(os.path.join(rdir, "attempts.csv"), "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["session", "order", "phase_group", "workload", "is_principal", "attempt", "status", "exit_code", "total_ms", "reason", "diag"])
+            w.writerow([1, 1, "cached_cli", "silo_alpine_echo", "true", 1, "ok", 0, 100.0, "", ""])
+            w.writerow([1, 2, "cached_cli", "silo_alpine_echo", "true", 2, "ok", 0, 120.0, "", ""])
+        with open(os.path.join(rdir, "memory.csv"), "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["session", "concurrency", "runtime", "rep", "verified_overlap", "tree_rss_mib", "tree_pss_mib", "cgroup_sum_kib", "memavail_drop_mib", "note"])
+            w.writerow([1, 2, "silo", 1, "true", 12.5, 9.5, 4096.0, 10.0, "verified"])
+        with open(os.path.join(rdir, "throughput.csv"), "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["session", "concurrency", "runtime", "rep", "attempts", "successes", "failures", "timeouts", "elapsed_ms", "jobs_per_sec"])
+            w.writerow([1, 2, "silo", 1, 2, 2, 0, 0, 200.0, 10.0])
+        with open(os.path.join(rdir, "throughput_jobs.csv"), "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["session", "concurrency", "runtime", "rep", "job_idx", "status", "exit_code", "start_ns", "end_ns", "elapsed_ms", "reason"])
+            w.writerow([1, 2, "silo", 1, 0, "ok", 0, 1000000, 101000000, 100.0, ""])
+            w.writerow([1, 2, "silo", 1, 1, "ok", 0, 1000000, 121000000, 120.0, ""])
+        with open(os.path.join(rdir, "leftovers.json"), "w") as f:
+            json.dump({"before_recovery": {}, "after_recovery": {"external_containers": [], "tracked_pids": [], "cgroups": [], "silo_state_files": [], "silo_instance_dirs": [], "cleanup_errors": []}}, f)
+
+    def test_valid_dataset_passes_all_verdicts_and_regen_strict(self) -> None:
+        with tempfile.TemporaryDirectory() as rdir:
+            self._write_valid_run_dir(rdir)
+            val = bl.write_report_from_run_dir(rdir)
+            self.assertEqual(val["overall"], "PASS")
+            self.assertEqual(val["verdicts"], {"latency": "PASS", "memory": "PASS", "throughput": "PASS", "overall": "PASS"})
+            self.assertEqual(bd.main(["regen", rdir, "--strict"]), 0)
+
+    def test_metadata_only_dataset_fails_and_regen_strict_exits_nonzero(self) -> None:
+        with tempfile.TemporaryDirectory() as rdir:
+            self._write_valid_run_dir(rdir)
+            for fn in ("warmups.csv", "attempts.csv", "memory.csv", "throughput.csv", "throughput_jobs.csv", "leftovers.json"):
+                os.remove(os.path.join(rdir, fn))
+            val = bl.write_report_from_run_dir(rdir)
+            self.assertEqual(val["overall"], "FAIL")
+            self.assertEqual(val["verdicts"]["latency"], "FAIL")
+            self.assertEqual(val["verdicts"]["memory"], "FAIL")
+            self.assertEqual(val["verdicts"]["throughput"], "FAIL")
+            by_name = {c["check"]: c["status"] for c in val["checks"]}
+            self.assertEqual(by_name["mandatory_evidence_files"], "FAIL")
+            self.assertEqual(bd.main(["regen", rdir, "--strict"]), 1)
+
+    def test_validator_rejects_missing_session_duplicates_and_bad_schedule(self) -> None:
+        with tempfile.TemporaryDirectory() as rdir:
+            self._write_valid_run_dir(rdir)
+            mp = os.path.join(rdir, "metadata.json")
+            with open(mp) as f:
+                meta = json.load(f)
+            meta["sessions"] = 2
+            meta["seeds"] = [1, 2]
+            with open(mp, "w") as f:
+                json.dump(meta, f)
+            val = bl.write_report_from_run_dir(rdir)
+            self.assertEqual(val["overall"], "FAIL")
+            by_name = {c["check"]: c["status"] for c in val["checks"]}
+            self.assertEqual(by_name["all_sessions_present_in_attempts"], "FAIL")
+            self.assertEqual(by_name["memory_non_empty_all_sessions"], "FAIL")
+            self.assertEqual(by_name["throughput_non_empty_all_sessions"], "FAIL")
+
+        with tempfile.TemporaryDirectory() as rdir:
+            self._write_valid_run_dir(rdir)
+            with open(os.path.join(rdir, "attempts.csv"), "a", newline="") as f:
+                csv.writer(f).writerow([1, 2, "cached_cli", "silo_alpine_echo", "true", 2, "ok", 0, 115.0, "", ""])
+            val = bl.write_report_from_run_dir(rdir)
+            by_name = {c["check"]: c["status"] for c in val["checks"]}
+            self.assertEqual(by_name["attempts_unique_and_ordered"], "FAIL")
+
+        with tempfile.TemporaryDirectory() as rdir:
+            self._write_valid_run_dir(rdir)
+            with open(os.path.join(rdir, "schedules", "session-1.json"), "w") as f:
+                json.dump({"session": 1, "seed": 20261219, "sequential": [["silo_alpine_echo", 1]], "memory_waves": [[2, "silo", 1]], "throughput_waves": [[2, "silo", 1]]}, f)
+            val = bl.write_report_from_run_dir(rdir)
+            by_name = {c["check"]: c["status"] for c in val["checks"]}
+            self.assertEqual(by_name["schedule_correspondence"], "FAIL")
+
+    def test_validator_rejects_throughput_math_timing_and_unknown_meta(self) -> None:
+        with tempfile.TemporaryDirectory() as rdir:
+            self._write_valid_run_dir(rdir)
+            with open(os.path.join(rdir, "throughput_jobs.csv"), "w", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["session", "concurrency", "runtime", "rep", "job_idx", "status", "exit_code", "start_ns", "end_ns", "elapsed_ms", "reason"])
+                w.writerow([1, 2, "silo", 1, 0, "ok", 0, 1000000, 101000000, 108.84, ""])  # >0.05ms drift
+                w.writerow([1, 2, "silo", 1, 1, "ok", 0, 1000000, 121000000, 120.0, ""])
+            val = bl.write_report_from_run_dir(rdir)
+            self.assertEqual(val["verdicts"]["throughput"], "FAIL")
+            self.assertEqual(val["verdicts"]["latency"], "PASS")
+
+        with tempfile.TemporaryDirectory() as rdir:
+            self._write_valid_run_dir(rdir)
+            with open(os.path.join(rdir, "throughput.csv"), "w", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["session", "concurrency", "runtime", "rep", "attempts", "successes", "failures", "timeouts", "elapsed_ms", "jobs_per_sec"])
+                w.writerow([1, 2, "silo", 1, 2, 2, 0, 0, 200.0, 99.0])  # wrong jobs_per_sec
+            val = bl.write_report_from_run_dir(rdir)
+            self.assertEqual(val["verdicts"]["throughput"], "FAIL")
+
+        with tempfile.TemporaryDirectory() as rdir:
+            self._write_valid_run_dir(rdir)
+            mp = os.path.join(rdir, "metadata.json")
+            with open(mp) as f:
+                meta = json.load(f)
+            meta["compiler"] = "unknown"
+            with open(mp, "w") as f:
+                json.dump(meta, f)
+            val = bl.write_report_from_run_dir(rdir)
+            by_name = {c["check"]: c["status"] for c in val["checks"]}
+            self.assertEqual(by_name["mandatory_metadata_fields"], "FAIL")
+
+    def test_validator_rejects_truncated_csv(self) -> None:
+        with tempfile.TemporaryDirectory() as rdir:
+            self._write_valid_run_dir(rdir)
+            open(os.path.join(rdir, "memory.csv"), "w").close()
+            val = bl.write_report_from_run_dir(rdir)
+            self.assertEqual(val["verdicts"]["memory"], "FAIL")
+            by_name = {c["check"]: c["status"] for c in val["checks"]}
+            self.assertEqual(by_name["mandatory_evidence_files"], "FAIL")
 
     def test_offline_regen_and_cleanup_failure_validation(self) -> None:
         with tempfile.TemporaryDirectory() as rdir:
-            meta = {
-                "suite": "cli",
-                "timestamp_utc": "2026-12-19T00:00:00Z",
-                "harness_git_revision": "abc",
-                "harness_dirty": False,
-                "embedded_git_revision": "abc",
-                "embedded_vcs_modified": False,
-                "binary_sha256": "deadbeef",
-                "binary_size_bytes": 100,
-                "binary_link_type": "static",
-                "compiler": "go1.27.4",
-                "build_flags": [],
-                "kernel": "6.8.0",
-                "arch": "x86_64",
-                "cpu_model": "Test",
-                "cpu_count": 4,
-                "mem_total_gib": 8.0,
-                "strict": True,
-                "sessions": 1,
-                "seeds": [1],
-                "warmup": 1,
-                "runs_per_session": 2,
-                "limits": {"memory_mib": 64, "memory_bytes": 67108864, "pids": 50, "cpus": 1.0, "cpu_max": "100000 100000", "network": "isolated"},
-                "hash_check": {"ok": True, "detail": "ok"},
-                "alpine_parity_check": {"ok": True, "detail": "ok"},
-                "limit_checks": {"silo": {"memory_max": "67108864", "pids_max": "50", "cpu_max": "100000 100000", "netns_isolated": True, "ok": True}},
-                "engines": {"silo": {"version": "v0.4.3", "alpine_release": "3.21.3", "cache_verified": True}},
-                "summary_metrics": [["total_ms", "total_ms"]],
-            }
-            with open(os.path.join(rdir, "metadata.json"), "w") as f:
-                json.dump(meta, f)
-            with open(os.path.join(rdir, "warmups.csv"), "w", newline="") as f:
-                w = csv.writer(f)
-                w.writerow(["session", "workload", "warmup_idx", "status", "exit_code", "total_ms", "reason"])
-                w.writerow([1, "silo_alpine_echo", 1, "ok", 0, 10.0, ""])
+            self._write_valid_run_dir(rdir)
             with open(os.path.join(rdir, "attempts.csv"), "w", newline="") as f:
                 w = csv.writer(f)
                 w.writerow(["session", "order", "phase_group", "workload", "is_principal", "attempt", "status", "exit_code", "total_ms", "reason", "diag"])
@@ -230,9 +433,11 @@ class TestStrictValidation(unittest.TestCase):
 
             val = bl.write_report_from_run_dir(rdir)
             self.assertEqual(val["overall"], "FAIL")
+            self.assertEqual(val["verdicts"]["memory"], "FAIL")
             by_name = {c["check"]: c["status"] for c in val["checks"]}
             self.assertEqual(by_name["memory_overlap_integrity"], "FAIL")
             self.assertEqual(by_name["zero_leftovers_after_recovery"], "FAIL")
+            self.assertEqual(bd.main(["regen", rdir, "--strict"]), 1)
 
             with open(os.path.join(rdir, "summary.csv")) as f:
                 rows = list(csv.DictReader(f))

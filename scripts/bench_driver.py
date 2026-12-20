@@ -273,20 +273,30 @@ def wait_for_silo_state(rt_dir: str, expected_min: int, timeout_s: float = 10.0)
 # ── Readiness-Barrier Process Helper ─────────────────────────────────────────
 
 class BarrierJob:
-    """Runs a container or VM with stdin-pipe release barrier: prints BENCH_READY, waits for newline."""
+    """Runs a container or VM with stdin-pipe readiness/release acknowledgements.
 
-    def __init__(self, cmd: list[str], env: dict[str, str] | None, marker: str = bl.READY_MARKER) -> None:
+    Guest emits exact READY_MARKER, waits for newline on stdin, then optionally emits
+    RELEASED_MARKER before exiting. Wakes immediately on premature EOF/exit.
+    """
+
+    def __init__(self, cmd: list[str], env: dict[str, str] | None, marker: str = bl.READY_MARKER, released_marker: str | None = None) -> None:
         self.cmd = cmd
         self.env = env
         self.marker = marker
+        self.released_marker = released_marker
         self.proc: subprocess.Popen[bytes] | None = None
         self.start_ns = 0
         self.ready_ns: int | None = None
+        self.released_ns: int | None = None
         self.exit_ns: int | None = None
         self.exit_code: int | None = None
+        self.timed_out = False
+        self.comm_error: str | None = None
         self.stdout_buf = bytearray()
         self.stderr_buf = bytearray()
         self._ready_ev = threading.Event()
+        self._released_ev = threading.Event()
+        self._done_ev = threading.Event()
         self._t_out: threading.Thread | None = None
         self._t_err: threading.Thread | None = None
 
@@ -304,18 +314,34 @@ class BarrierJob:
         def _read_out() -> None:
             assert self.proc and self.proc.stdout
             pending = bytearray()
-            while True:
-                chunk = self.proc.stdout.read(4096)
-                if not chunk:
-                    break
-                self.stdout_buf.extend(chunk)
-                pending.extend(chunk)
-                while b"\n" in pending:
-                    ln, _, rest = pending.partition(b"\n")
-                    pending = bytearray(rest)
-                    if self.ready_ns is None and ln.decode("utf-8", errors="replace").rstrip("\r") == self.marker:
+            try:
+                while True:
+                    chunk = self.proc.stdout.read(4096)
+                    if not chunk:
+                        break
+                    self.stdout_buf.extend(chunk)
+                    pending.extend(chunk)
+                    while b"\n" in pending:
+                        ln, _, rest = pending.partition(b"\n")
+                        pending = bytearray(rest)
+                        txt = ln.decode("utf-8", errors="replace").rstrip("\r")
+                        if self.ready_ns is None and txt == self.marker:
+                            self.ready_ns = time.monotonic_ns()
+                            self._ready_ev.set()
+                        elif self.released_marker and self.released_ns is None and txt == self.released_marker:
+                            self.released_ns = time.monotonic_ns()
+                            self._released_ev.set()
+                if pending:
+                    txt = pending.decode("utf-8", errors="replace").rstrip("\r")
+                    if self.ready_ns is None and txt == self.marker:
                         self.ready_ns = time.monotonic_ns()
                         self._ready_ev.set()
+                    elif self.released_marker and self.released_ns is None and txt == self.released_marker:
+                        self.released_ns = time.monotonic_ns()
+                        self._released_ev.set()
+            finally:
+                self._done_ev.set()
+                self._ready_ev.set()
 
         def _read_err() -> None:
             assert self.proc and self.proc.stderr
@@ -331,16 +357,21 @@ class BarrierJob:
         self._t_err.start()
 
     def wait_ready(self, timeout_s: float) -> bool:
-        return self._ready_ev.wait(timeout_s)
+        self._ready_ev.wait(timeout_s)
+        return self.ready_ns is not None
 
-    def release(self) -> None:
+    def release(self) -> bool:
         if self.proc and self.proc.stdin and not self.proc.stdin.closed:
             try:
                 self.proc.stdin.write(b"go\n")
                 self.proc.stdin.flush()
-                self.proc.stdin.close()
-            except OSError:
-                pass
+                if self.released_marker is None:
+                    self.proc.stdin.close()
+                return True
+            except OSError as exc:
+                self.comm_error = f"barrier_release_error:{exc}"
+                return False
+        return False
 
     def finish(self, timeout_s: float) -> bool:
         if not self.proc:
@@ -349,15 +380,26 @@ class BarrierJob:
             self.exit_code = self.proc.wait(timeout=timeout_s)
             self.exit_ns = time.monotonic_ns()
         except subprocess.TimeoutExpired:
+            self.timed_out = True
             self.proc.kill()
             self.exit_code = self.proc.wait(timeout=5)
             self.exit_ns = time.monotonic_ns()
-            return False
+        if self.proc.stdin and not self.proc.stdin.closed:
+            try:
+                self.proc.stdin.close()
+            except OSError:
+                pass
         if self._t_out:
-            self._t_out.join(timeout=2)
+            self._t_out.join(timeout=5)
         if self._t_err:
-            self._t_err.join(timeout=2)
-        return self.exit_code == 0 and self.ready_ns is not None
+            self._t_err.join(timeout=5)
+        for pipe in (self.proc.stdout, self.proc.stderr):
+            if pipe and not pipe.closed:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+        return (not self.timed_out) and self.exit_code == 0 and self.ready_ns is not None and self.comm_error is None
 
 
 # ── Suite 1: CLI (bench.sh) ──────────────────────────────────────────────────
@@ -370,6 +412,9 @@ def run_cli_suite(args: argparse.Namespace) -> int:
     meta["sessions"] = args.sessions
     meta["warmup"] = args.warmup
     meta["runs_per_session"] = args.runs
+    meta["mem_reps"] = args.mem_reps
+    meta["throughput_reps"] = args.throughput_reps
+    meta["concurrency_levels"] = list(args.concurrency)
     seeds = [args.seed_base + s * 1009 for s in range(args.sessions)]
     meta["seeds"] = seeds
     meta["limits"] = {
@@ -661,15 +706,23 @@ def run_cli_suite(args: argparse.Namespace) -> int:
                                 cg_seen = True
 
                 live_before = sum(1 for p, t in pid_ticks if bl.pid_alive_with_ticks(p, t))
-                rss_kb, pss_kb, _ = bl.collect_tree_mem_kb(roots)
+                rss_kb, pss_kb, _, tree_complete, tree_note = bl.collect_tree_mem_kb(roots)
                 after_av = bl.read_memavail_kb()
                 live_after = sum(1 for p, t in pid_ticks if bl.pid_alive_with_ticks(p, t))
                 ov_ok, ov_note = bl.verify_overlap(conc, ready_cnt, live_before, live_after)
+                if ov_ok and not tree_complete:
+                    ov_ok = False
+                    ov_note = f"incomplete_tree:{tree_note}"
 
                 for jb in jobs:
                     jb.release()
+                failed_after_release = 0
                 for jb in jobs:
-                    jb.finish(20)
+                    if not jb.finish(20):
+                        failed_after_release += 1
+                if ov_ok and failed_after_release > 0:
+                    ov_ok = False
+                    ov_note = f"post_release_failures={failed_after_release}"
 
                 drop_mib = ((before_av - after_av) / 1024.0) if (before_av is not None and after_av is not None) else None
                 mem_csv.write({
@@ -787,6 +840,9 @@ def run_api_suite(args: argparse.Namespace) -> int:
     meta["sessions"] = args.sessions
     meta["warmup"] = args.warmup
     meta["runs_per_session"] = args.runs
+    meta["mem_reps"] = args.mem_reps
+    meta["throughput_reps"] = args.throughput_reps
+    meta["concurrency_levels"] = list(args.concurrency)
     seeds = [args.seed_base + s * 1009 for s in range(args.sessions)]
     meta["seeds"] = seeds
     meta["limits"] = {
@@ -930,6 +986,7 @@ def run_api_suite(args: argparse.Namespace) -> int:
 
         def podman_call(body_cmd: str, expect: str | None, cname: str, on_cid=None) -> dict[str, Any]:
             t0 = time.monotonic_ns()
+            deadline_ns = t0 + int(args.timeout * 1e9)
             payload = json.dumps({
                 "name": cname, "image": args.ext_image,
                 "command": ["/bin/sh", "-c", body_cmd],
@@ -946,8 +1003,15 @@ def run_api_suite(args: argparse.Namespace) -> int:
             w_raw = l_raw = None
             cid = ""
             t2 = t3 = t4 = t5 = t6 = t7 = t1
+
+            def _rem_conn() -> bl.UnixHTTPConnection:
+                rem = (deadline_ns - time.monotonic_ns()) / 1e9
+                if rem <= 0:
+                    raise TimeoutError("total_deadline_exceeded")
+                return bl.UnixHTTPConnection(podman_sock, timeout=max(0.5, rem))
+
             try:
-                c_st, c_raw = _http_req(podman_conn, "POST", "/v4.0.0/libpod/containers/create", body=payload, headers={"Content-Type": "application/json"})
+                c_st, c_raw = _http_req(_rem_conn, "POST", "/v4.0.0/libpod/containers/create", body=payload, headers={"Content-Type": "application/json"})
                 t2 = time.monotonic_ns()
                 if c_st in (200, 201):
                     cobj = bl.parse_strict_json(c_raw)
@@ -956,41 +1020,41 @@ def run_api_suite(args: argparse.Namespace) -> int:
                         tracker.add_container("podman", cid)
                         if on_cid is not None:
                             on_cid(cid)
-                        s_st, _ = _http_req(podman_conn, "POST", f"/v4.0.0/libpod/containers/{cid}/start")
+                        s_st, _ = _http_req(_rem_conn, "POST", f"/v4.0.0/libpod/containers/{cid}/start")
                         t3 = time.monotonic_ns()
-                        if s_st in (204, 304):
-                            w_st, w_raw = _http_req(podman_conn, "POST", f"/v4.0.0/libpod/containers/{cid}/wait")
+                        if s_st == 204:
+                            w_st, w_raw = _http_req(_rem_conn, "POST", f"/v4.0.0/libpod/containers/{cid}/wait")
                             t4 = time.monotonic_ns()
                             if expect is not None:
-                                l_st, l_raw = _http_req(podman_conn, "GET", f"/v4.0.0/libpod/containers/{cid}/logs?stdout=true&stderr=true")
+                                l_st, l_raw = _http_req(_rem_conn, "GET", f"/v4.0.0/libpod/containers/{cid}/logs?stdout=true&stderr=true")
                             t5 = time.monotonic_ns()
                         else:
                             t4 = t5 = t3
             except (TimeoutError, OSError, bl.ResponseFormatError) as exc:
-                t7 = time.monotonic_ns()
                 if cid:
                     try:
                         _http_req(podman_conn, "DELETE", f"/v4.0.0/libpod/containers/{cid}?force=true")
                     except OSError:
                         pass
+                t_end = time.monotonic_ns()
                 return {"status": "timeout" if isinstance(exc, TimeoutError) else "fail", "exit_code": -1, "cid": cid, "reason": str(exc)[:80],
-                        "build_ms": (t1 - t0) / 1e6, "create_ms": (t2 - t1) / 1e6, "start_ms": None, "wait_ms": None, "logs_ms": None, "validate_ms": None, "delete_ms": None, "total_ms": (t7 - t0) / 1e6}
-            t6 = time.monotonic_ns()
+                        "build_ms": (t1 - t0) / 1e6, "create_ms": (t2 - t1) / 1e6, "start_ms": None, "wait_ms": None, "logs_ms": None, "validate_ms": None, "delete_ms": None, "total_ms": (t_end - t0) / 1e6}
             if cid:
                 try:
-                    d_st, _ = _http_req(podman_conn, "DELETE", f"/v4.0.0/libpod/containers/{cid}?force=true")
-                except OSError:
+                    d_st, _ = _http_req(_rem_conn, "DELETE", f"/v4.0.0/libpod/containers/{cid}?force=true")
+                except (TimeoutError, OSError):
                     d_st = 0
-            t7 = time.monotonic_ns()
+            t6 = time.monotonic_ns()
             st, ex, rsn, _ = bl.validate_podman_api_result(c_st, c_raw, s_st, w_st, w_raw, l_st, l_raw, d_st, expect)
+            t7 = time.monotonic_ns()
             return {
                 "status": st, "exit_code": ex, "cid": cid, "reason": rsn,
                 "build_ms": (t1 - t0) / 1e6, "create_ms": (t2 - t1) / 1e6,
                 "start_ms": (t3 - t2) / 1e6 if s_st is not None else None,
                 "wait_ms": (t4 - t3) / 1e6 if w_st is not None else None,
                 "logs_ms": (t5 - t4) / 1e6 if l_st is not None else None,
-                "validate_ms": (t6 - t5) / 1e6,
-                "delete_ms": (t7 - t6) / 1e6 if d_st is not None else None,
+                "validate_ms": (t7 - t6) / 1e6,
+                "delete_ms": (t6 - t5) / 1e6 if d_st is not None else None,
                 "total_ms": (t7 - t0) / 1e6,
             }
 
@@ -1126,19 +1190,21 @@ def run_api_suite(args: argparse.Namespace) -> int:
                         row[k] = round(row[k], 3)
                 att_csv.write(row)
 
-            # Concurrent memory waves (per-job isolated container IDs — zero race!)
+            # Concurrent memory waves (actual in-guest readiness check + explicit kill release barrier)
             for conc, rt, rep in mem_waves:
                 before_av = bl.read_memavail_kb()
                 wave_cids: dict[int, str] = {}
+                wave_res: list[dict[str, Any]] = [{} for _ in range(conc)]
                 wave_lock = threading.Lock()
+                hold_cmd = f"echo {bl.READY_MARKER} > /tmp/.silo_bench_ready && echo {bl.READY_MARKER}; exec sleep 60"
                 def _mem_job(idx: int) -> None:
                     if rt == "silo_serve":
-                        silo_call("command", "sleep 4", None)
+                        wave_res[idx] = silo_call("command", hold_cmd, None)
                     else:
                         def _rec(cid_val: str) -> None:
                             with wave_lock:
                                 wave_cids[idx] = cid_val
-                        podman_call("sleep 4", None, f"silo-am-{s_idx}-{conc}-{rep}-{idx}-{uuid.uuid4().hex[:6]}", on_cid=_rec)
+                        wave_res[idx] = podman_call(hold_cmd, None, f"silo-am-{s_idx}-{conc}-{rep}-{idx}-{uuid.uuid4().hex[:6]}", on_cid=_rec)
                 threads = [threading.Thread(target=_mem_job, args=(j,)) for j in range(conc)]
                 for th in threads:
                     th.start()
@@ -1148,16 +1214,36 @@ def run_api_suite(args: argparse.Namespace) -> int:
                 cg_seen = False
                 ready_cnt = 0
                 pid_ticks: list[tuple[int, str | None]] = []
+                release_targets: list[str] = []
                 if rt == "silo_serve":
-                    sts = wait_for_silo_state(tmp_rt, conc, 12)
-                    ready_cnt = len(sts)
-                    for st_obj in sts:
-                        cpid = int(st_obj.get("pid") or 0)
+                    deadline = time.monotonic() + 15.0
+                    ready_pids: dict[int, dict[str, Any]] = {}
+                    while time.monotonic() < deadline:
+                        try:
+                            hc, raw_cs = _http_req(silo_conn, "GET", "/api/containers")
+                            if hc == 200:
+                                cs = json.loads(raw_cs.decode("utf-8"))
+                                for cobj in cs:
+                                    st_info = cobj.get("State") or cobj
+                                    cpid = int(st_info.get("pid") or 0)
+                                    upper_dir = str(st_info.get("upper_dir") or "")
+                                    if cpid > 0 and upper_dir:
+                                        mpath = os.path.join(upper_dir, "tmp", ".silo_bench_ready")
+                                        mtxt = bl.read_str_or_none(mpath)
+                                        if mtxt is not None and bl.validate_exact_line(mtxt, bl.READY_MARKER)[0]:
+                                            ready_pids[cpid] = st_info
+                        except (OSError, json.JSONDecodeError):
+                            pass
+                        if len(ready_pids) >= conc:
+                            break
+                        time.sleep(0.04)
+                    ready_cnt = len(ready_pids)
+                    for cpid, st_obj in ready_pids.items():
+                        release_targets.append(str(cpid))
                         cg = st_obj.get("cgroup_dir")
-                        if cpid > 0:
-                            roots.append(cpid)
-                            pid_ticks.append((cpid, bl.read_proc_start_ticks(cpid)))
-                            tracker.add_pid(cpid)
+                        roots.append(cpid)
+                        pid_ticks.append((cpid, bl.read_proc_start_ticks(cpid)))
+                        tracker.add_pid(cpid)
                         if cg:
                             tracker.add_cgroup(cg)
                             m = bl.read_cgroup_metrics(cg)
@@ -1165,7 +1251,7 @@ def run_api_suite(args: argparse.Namespace) -> int:
                                 cg_sum_bytes += int(m["memory_current_bytes"])
                                 cg_seen = True
                 else:
-                    deadline = time.monotonic() + 15.0
+                    deadline = time.monotonic() + 18.0
                     live_cids: dict[str, tuple[int, str | None]] = {}
                     while time.monotonic() < deadline:
                         with wave_lock:
@@ -1173,13 +1259,21 @@ def run_api_suite(args: argparse.Namespace) -> int:
                         for cid in snap_items:
                             if cid in live_cids:
                                 continue
-                            _, cpid, cg = inspect_ext_container("podman", cid)
-                            if cpid > 0:
-                                live_cids[cid] = (cpid, cg)
+                            try:
+                                lhc, lraw = _http_req(podman_conn, "GET", f"/v4.0.0/libpod/containers/{cid}/logs?stdout=true&stderr=true")
+                                if lhc == 200:
+                                    sout, _ = bl.demux_podman_stream(lraw)
+                                    if bl.validate_exact_line(sout.decode("utf-8", errors="replace"), bl.READY_MARKER)[0]:
+                                        _, cpid, cg = inspect_ext_container("podman", cid)
+                                        if cpid > 0:
+                                            live_cids[cid] = (cpid, cg)
+                            except (OSError, bl.StreamFormatError):
+                                pass
                         if len(live_cids) >= conc:
                             break
                         time.sleep(0.05)
                     for cid, (cpid, cg) in live_cids.items():
+                        release_targets.append(cid)
                         roots.append(cpid)
                         pid_ticks.append((cpid, bl.read_proc_start_ticks(cpid)))
                         tracker.add_pid(cpid)
@@ -1195,12 +1289,32 @@ def run_api_suite(args: argparse.Namespace) -> int:
                     ready_cnt = len(live_cids)
 
                 live_before = sum(1 for p, t in pid_ticks if bl.pid_alive_with_ticks(p, t))
-                rss_kb, pss_kb, _ = bl.collect_tree_mem_kb(roots)
+                rss_kb, pss_kb, _, tree_complete, tree_note = bl.collect_tree_mem_kb(roots)
                 after_av = bl.read_memavail_kb()
                 live_after = sum(1 for p, t in pid_ticks if bl.pid_alive_with_ticks(p, t))
                 ov_ok, ov_note = bl.verify_overlap(conc, ready_cnt, live_before, live_after)
+                if ov_ok and not tree_complete:
+                    ov_ok = False
+                    ov_note = f"incomplete_tree:{tree_note}"
+
+                # Explicit release barrier (terminate all held workloads simultaneously)
+                release_errs = 0
+                for tgt in release_targets:
+                    try:
+                        if rt == "silo_serve":
+                            r_hc, _ = _http_req(silo_conn, "POST", f"/api/containers/{tgt}/kill")
+                        else:
+                            r_hc, _ = _http_req(podman_conn, "POST", f"/v4.0.0/libpod/containers/{tgt}/kill?signal=KILL")
+                        if r_hc not in (200, 204):
+                            release_errs += 1
+                    except OSError:
+                        release_errs += 1
                 for th in threads:
                     th.join(timeout=25)
+                stuck_threads = sum(1 for th in threads if th.is_alive())
+                if ov_ok and (release_errs > 0 or stuck_threads > 0):
+                    ov_ok = False
+                    ov_note = f"release_errs={release_errs},stuck_threads={stuck_threads}"
                 drop_mib = ((before_av - after_av) / 1024.0) if (before_av is not None and after_av is not None) else None
                 mem_csv.write({
                     "session": s_idx, "concurrency": conc, "runtime": rt, "rep": rep,
@@ -1304,17 +1418,17 @@ def build_qemu_argv(machine: str, kernel: str, initrd: str, mem_mib: int) -> lis
             "qemu-system-x86_64", "-enable-kvm", "-cpu", "host",
             "-machine", "microvm,accel=kvm,pit=off,pic=off,rtc=off",
             "-m", f"{mem_mib}M", "-smp", "1", "-nodefaults", "-no-user-config",
-            "-display", "none", "-serial", "stdio", "-no-reboot",
+            "-display", "none", "-chardev", "stdio,id=ser0,signal=off", "-serial", "chardev:ser0", "-no-reboot",
             "-kernel", kernel, "-initrd", initrd, "-nic", "none",
-            "-append", "console=ttyS0 quiet loglevel=0 panic=-1 rdinit=/init reboot=t",
+            "-append", "console=ttyS0 loglevel=3 panic=-1 rdinit=/init reboot=t",
         ]
     return [
         "qemu-system-x86_64", "-enable-kvm", "-cpu", "host",
         "-machine", "q35,accel=kvm",
         "-m", f"{mem_mib}M", "-smp", "1", "-nodefaults", "-no-user-config",
-        "-display", "none", "-serial", "stdio", "-no-reboot",
+        "-display", "none", "-chardev", "stdio,id=ser0,signal=off", "-serial", "chardev:ser0", "-no-reboot",
         "-kernel", kernel, "-initrd", initrd, "-nic", "none",
-        "-append", "console=ttyS0 quiet loglevel=0 panic=-1 rdinit=/init",
+        "-append", "console=ttyS0 loglevel=3 panic=-1 rdinit=/init",
     ]
 
 
@@ -1347,6 +1461,7 @@ def build_tiny_initrd(alpine_rootfs: str, out_path: str, hold_on_stdin: bool) ->
         ]
         if hold_on_stdin:
             init_lines.append("read _")
+            init_lines.append("echo BENCH_RELEASED")
         init_lines.append("poweroff -f")
         init_path = os.path.join(stage, "init")
         with open(init_path, "w") as f:
@@ -1381,6 +1496,9 @@ def run_kvm_suite(args: argparse.Namespace) -> int:
     meta["sessions"] = args.sessions
     meta["warmup"] = args.warmup
     meta["runs_per_session"] = args.runs
+    meta["mem_reps"] = args.mem_reps
+    meta["throughput_reps"] = args.throughput_reps
+    meta["concurrency_levels"] = list(args.concurrency)
     seeds = [args.seed_base + s * 1009 for s in range(args.sessions)]
     meta["seeds"] = seeds
     meta["limits"] = {
@@ -1483,24 +1601,28 @@ def run_kvm_suite(args: argparse.Namespace) -> int:
         att_csv = IncrementalCSV(os.path.join(run_dir, "attempts.csv"), ["session", "order", "phase_group", "workload", "is_principal", "attempt", "status", "exit_code", "boot_to_ready_ms", "full_exit_ms", "reason", "diag"])
         mem_csv = IncrementalCSV(os.path.join(run_dir, "memory.csv"), ["session", "concurrency", "runtime", "rep", "verified_overlap", "tree_rss_mib", "tree_pss_mib", "cgroup_sum_kib", "memavail_drop_mib", "note"])
         tp_csv = IncrementalCSV(os.path.join(run_dir, "throughput.csv"), ["session", "concurrency", "runtime", "rep", "attempts", "successes", "failures", "timeouts", "elapsed_ms", "jobs_per_sec"])
-        tp_jobs_csv = IncrementalCSV(os.path.join(run_dir, "throughput_jobs.csv"), ["session", "concurrency", "runtime", "rep", "job_idx", "status", "exit_code", "start_ns", "end_ns", "elapsed_ms", "reason"])
+        tp_jobs_csv = IncrementalCSV(os.path.join(run_dir, "throughput_jobs.csv"), ["session", "concurrency", "runtime", "rep", "job_idx", "status", "exit_code", "start_ns", "end_ns", "elapsed_ms", "boot_to_ready_ms", "process_exit_ms", "reason"])
 
-        def run_one_exec(cmd: list[str], env: dict[str, str] | None, diag_name: str) -> tuple[str, int, float | None, float, str, str]:
+        def run_one_exec(cmd: list[str], env: dict[str, str] | None, diag_name: str, save_fail_diag: bool = True) -> tuple[str, int, float | None, float, str, str]:
             jb = BarrierJob(cmd, env, marker=bl.READY_MARKER)
             jb.start()
             assert jb.proc is not None
             tracker.add_pid(jb.proc.pid)
-            jb.release()
             ok = jb.finish(args.timeout)
             br_ms = ((jb.ready_ns - jb.start_ns) / 1e6) if jb.ready_ns is not None else None
             fe_ms = ((jb.exit_ns - jb.start_ns) / 1e6) if jb.exit_ns is not None else 0.0
             if not ok:
-                diag_rel = save_diag(run_dir, diag_name, bytes(jb.stdout_buf) + b"\n---STDERR---\n" + bytes(jb.stderr_buf))
-                if jb.exit_code == -9 or jb.exit_code is None:
-                    return "timeout", jb.exit_code or -1, None, fe_ms, "timeout", diag_rel
-                if jb.ready_ns is None:
-                    return "fail", jb.exit_code, None, fe_ms, "missing_exact_marker", diag_rel
-                return "fail", jb.exit_code, br_ms, fe_ms, f"exit_{jb.exit_code}", diag_rel
+                klass = bl.classify_kvm_failure(jb.exit_code, jb.timed_out, bytes(jb.stdout_buf), bytes(jb.stderr_buf), jb.comm_error, bl.READY_MARKER)
+                diag_rel = ""
+                if save_fail_diag:
+                    diag_body = (
+                        f"CLASS={klass}\nEXIT_CODE={jb.exit_code}\nTIMED_OUT={jb.timed_out}\n"
+                        f"COMM_ERROR={jb.comm_error}\nBOOT_TO_READY_MS={br_ms}\nFULL_EXIT_MS={fe_ms:.3f}\n"
+                        f"ARGV={json.dumps(cmd)}\n---STDOUT---\n"
+                    ).encode("utf-8") + bytes(jb.stdout_buf) + b"\n---STDERR---\n" + bytes(jb.stderr_buf)
+                    diag_rel = save_diag(run_dir, diag_name, diag_body)
+                status = "timeout" if klass == "timeout" else "fail"
+                return status, (jb.exit_code if jb.exit_code is not None else -1), br_ms, fe_ms, klass, diag_rel
             return "ok", 0, br_ms, fe_ms, "", ""
 
         wls: list[tuple[str, list[str], dict[str, str] | None]] = [
@@ -1548,13 +1670,13 @@ def run_kvm_suite(args: argparse.Namespace) -> int:
                 for _j in range(conc):
                     if rt == "silo_alpine":
                         cmd = [args.bin, "run", "--image", "alpine", "-m", f"{args.mem_mib}m", "--pids", str(args.pids),
-                               "--cpus", str(args.cpus), "-t", "30s", "/bin/sh", "-c", f"echo {bl.READY_MARKER}; read _"]
+                               "--cpus", str(args.cpus), "-t", "30s", "/bin/sh", "-c", f"echo {bl.READY_MARKER}; read _; echo BENCH_RELEASED"]
                         env = silo_env
                     elif rt == "qemu_kvm_q35":
                         cmd, env = build_qemu_argv("q35", kernel_path, initrd_barrier, args.mem_mib), None
                     else:
                         cmd, env = build_qemu_argv("microvm", kernel_path, initrd_barrier, args.mem_mib), None
-                    jb = BarrierJob(cmd, env, marker=bl.READY_MARKER)
+                    jb = BarrierJob(cmd, env, marker=bl.READY_MARKER, released_marker="BENCH_RELEASED")
                     jb.start()
                     assert jb.proc is not None
                     tracker.add_pid(jb.proc.pid)
@@ -1579,14 +1701,28 @@ def run_kvm_suite(args: argparse.Namespace) -> int:
                                 cg_sum_bytes += int(m["memory_current_bytes"])
                                 cg_seen = True
                 live_before = sum(1 for p, t in pid_ticks if bl.pid_alive_with_ticks(p, t))
-                rss_kb, pss_kb, _ = bl.collect_tree_mem_kb(roots)
+                rss_kb, pss_kb, _, tree_complete, tree_note = bl.collect_tree_mem_kb(roots)
                 after_av = bl.read_memavail_kb()
                 live_after = sum(1 for p, t in pid_ticks if bl.pid_alive_with_ticks(p, t))
                 ov_ok, ov_note = bl.verify_overlap(conc, ready_cnt, live_before, live_after)
+                if ov_ok and not tree_complete:
+                    ov_ok = False
+                    ov_note = f"incomplete_tree:{tree_note}"
                 for jb in jobs:
                     jb.release()
-                for jb in jobs:
-                    jb.finish(20)
+                failed_after_release = 0
+                for j_idx, jb in enumerate(jobs):
+                    ok_fin = jb.finish(20)
+                    if not ok_fin or jb.released_ns is None:
+                        failed_after_release += 1
+                        klass = bl.classify_kvm_failure(jb.exit_code, jb.timed_out, bytes(jb.stdout_buf), bytes(jb.stderr_buf), jb.comm_error, bl.READY_MARKER)
+                        save_diag(
+                            run_dir, f"mem-s{s_idx}-{rt}-c{conc}-r{rep}-j{j_idx}.log",
+                            (f"CLASS={klass}\nEXIT_CODE={jb.exit_code}\nTIMED_OUT={jb.timed_out}\nRELEASED={jb.released_ns is not None}\nARGV={json.dumps(jb.cmd)}\n---STDOUT---\n").encode() + bytes(jb.stdout_buf) + b"\n---STDERR---\n" + bytes(jb.stderr_buf),
+                        )
+                if ov_ok and failed_after_release > 0:
+                    ov_ok = False
+                    ov_note = f"post_release_failures={failed_after_release}"
                 drop_mib = ((before_av - after_av) / 1024.0) if (before_av is not None and after_av is not None) else None
                 mem_csv.write({
                     "session": s_idx, "concurrency": conc, "runtime": rt, "rep": rep,
@@ -1598,18 +1734,40 @@ def run_kvm_suite(args: argparse.Namespace) -> int:
                     "note": ov_note,
                 })
 
-            # Pure throughput bursts (ZERO sleeps, ZERO monitoring overhead)
+            # Pure throughput bursts (ZERO sleeps, ZERO monitoring overhead, exact elapsed_ms)
             for conc, rt, rep in tp_waves:
                 results: list[dict[str, Any]] = [{} for _ in range(conc)]
+                fail_diags: list[tuple[str, bytes]] = []
+                diag_lock = threading.Lock()
                 def _kvm_tp(idx: int) -> None:
                     cmd, env = wl_map[rt]
                     st_ns = time.monotonic_ns()
-                    st, rc, _br, fe, rsn, _ = run_one_exec(cmd, env, f"tp-s{s_idx}-{rt}-{conc}-{rep}-{idx}.log")
+                    jb = BarrierJob(cmd, env, marker=bl.READY_MARKER)
+                    jb.start()
+                    assert jb.proc is not None
+                    tracker.add_pid(jb.proc.pid)
+                    ok = jb.finish(args.timeout)
                     en_ns = time.monotonic_ns()
+                    br_ms = ((jb.ready_ns - jb.start_ns) / 1e6) if jb.ready_ns is not None else None
+                    pe_ms = ((jb.exit_ns - jb.start_ns) / 1e6) if jb.exit_ns is not None else None
+                    if not ok:
+                        klass = bl.classify_kvm_failure(jb.exit_code, jb.timed_out, bytes(jb.stdout_buf), bytes(jb.stderr_buf), jb.comm_error, bl.READY_MARKER)
+                        status = "timeout" if klass == "timeout" else "fail"
+                        with diag_lock:
+                            fail_diags.append((
+                                f"tp-s{s_idx}-{rt}-{conc}-{rep}-{idx}.log",
+                                (f"CLASS={klass}\nEXIT_CODE={jb.exit_code}\nTIMED_OUT={jb.timed_out}\nARGV={json.dumps(cmd)}\n---STDOUT---\n").encode() + bytes(jb.stdout_buf) + b"\n---STDERR---\n" + bytes(jb.stderr_buf),
+                            ))
+                    else:
+                        status, klass = "ok", ""
                     results[idx] = {
                         "session": s_idx, "concurrency": conc, "runtime": rt, "rep": rep,
-                        "job_idx": idx, "status": st, "exit_code": rc,
-                        "start_ns": st_ns, "end_ns": en_ns, "elapsed_ms": round(fe, 3), "reason": rsn,
+                        "job_idx": idx, "status": status, "exit_code": jb.exit_code if jb.exit_code is not None else -1,
+                        "start_ns": st_ns, "end_ns": en_ns,
+                        "elapsed_ms": round((en_ns - st_ns) / 1e6, 3),
+                        "boot_to_ready_ms": round(br_ms, 3) if br_ms is not None else None,
+                        "process_exit_ms": round(pe_ms, 3) if pe_ms is not None else None,
+                        "reason": klass,
                     }
                 t0 = time.monotonic_ns()
                 threads = [threading.Thread(target=_kvm_tp, args=(i,)) for i in range(conc)]
@@ -1619,6 +1777,8 @@ def run_kvm_suite(args: argparse.Namespace) -> int:
                     th.join()
                 t1 = time.monotonic_ns()
                 el_s = (t1 - t0) / 1e9
+                for fname, dbody in fail_diags:
+                    save_diag(run_dir, fname, dbody)
                 ok_c = sum(1 for r in results if r["status"] == "ok")
                 to_c = sum(1 for r in results if r["status"] == "timeout")
                 fa_c = conc - ok_c - to_c
@@ -1673,6 +1833,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     pr = sub.add_parser("regen", help="Regenerate summary.csv, validation.json, and report.md offline")
     pr.add_argument("run_dir")
+    pr.add_argument("--strict", action="store_true", help="Exit non-zero if validation overall != PASS")
 
     for name in ("cli", "api", "kvm"):
         sp = sub.add_parser(name)
@@ -1712,11 +1873,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.suite == "regen":
         val = bl.write_report_from_run_dir(args.run_dir)
         print(f"Regenerated {args.run_dir} offline (validation={val['overall']}).")
-        return 0
+        return 1 if (args.strict and val["overall"] != "PASS") else 0
     if args.regen:
         val = bl.write_report_from_run_dir(args.regen)
         print(f"Regenerated {args.regen} offline (validation={val['overall']}).")
-        return 0
+        return 1 if (args.strict and val["overall"] != "PASS") else 0
     if args.smoke:
         args.sessions = 1
         args.runs = 3

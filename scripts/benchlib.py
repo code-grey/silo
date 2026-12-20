@@ -276,7 +276,10 @@ def validate_podman_api_result(
     delete_status: int | None,
     expect_stdout: str | None,
 ) -> tuple[str, int, str, str]:
-    """Validate complete Podman libpod create->start->wait->logs->delete lifecycle."""
+    """Validate complete Podman libpod create->start->wait->logs->delete lifecycle.
+
+    Requires a fresh container start (HTTP 204; HTTP 304 means already running and is rejected).
+    """
     cid = ""
     if create_status not in (200, 201):
         return "fail", -1, f"create_http_{create_status}", cid
@@ -288,7 +291,7 @@ def validate_podman_api_result(
     if not cid:
         return "fail", -1, "missing_container_id", cid
 
-    if start_status not in (204, 304):
+    if start_status != 204:
         return "fail", -1, f"start_http_{start_status}", cid
     if wait_status != 200 or wait_body is None:
         return "fail", -1, f"wait_http_{wait_status}", cid
@@ -406,7 +409,25 @@ def read_proc_start_ticks(pid: int) -> str | None:
         return None
 
 
-def pid_alive_with_ticks(pid: int, start_ticks: str | None = None) -> bool:
+def read_proc_state(pid: int) -> str | None:
+    """Return single-character Linux task state from /proc/<pid>/stat (e.g. R, S, Z)."""
+    if pid <= 0:
+        return None
+    try:
+        with open(f"/proc/{pid}/stat", "r") as f:
+            raw = f.read()
+        cp = raw.rfind(")")
+        if cp < 0:
+            return None
+        fields = raw[cp + 1 :].split()
+        if not fields:
+            return None
+        return fields[0]
+    except OSError:
+        return None
+
+
+def pid_alive_with_ticks(pid: int, start_ticks: str | None = None, reject_zombie: bool = True) -> bool:
     if pid <= 0:
         return False
     try:
@@ -415,10 +436,46 @@ def pid_alive_with_ticks(pid: int, start_ticks: str | None = None) -> bool:
         return False
     except PermissionError:
         pass
+    if reject_zombie:
+        st = read_proc_state(pid)
+        if st is None or st in ("Z", "X", "x"):
+            return False
     if start_ticks is not None:
         cur = read_proc_start_ticks(pid)
         return cur is not None and cur == start_ticks
     return True
+
+
+def classify_kvm_failure(
+    exit_code: int | None,
+    timed_out: bool,
+    stdout_bytes: bytes,
+    stderr_bytes: bytes,
+    comm_error: str | None = None,
+    expected_marker: str = READY_MARKER,
+) -> str:
+    """Classify KVM/QEMU or workload failures into distinct root-cause categories."""
+    if comm_error:
+        return "comm_failure"
+    if timed_out:
+        return "timeout"
+    combined = (stdout_bytes + b"\n" + stderr_bytes).decode("utf-8", errors="replace")
+    low = combined.lower()
+    for tok in ("cannot allocate memory", "enomem", "could not allocate", "out of memory", "resource temporarily unavailable"):
+        if tok in low:
+            return "insufficient_resources"
+    for tok in ("kernel panic", "not syncing", "oops:", "unable to mount root", "vfs: cannot open", "failed to execute /init", "segmentation fault", "general protection fault"):
+        if tok in low:
+            return "boot_failure"
+    if exit_code is not None and exit_code != 0:
+        return "nonzero_exit"
+    out_text = stdout_bytes.decode("utf-8", errors="replace")
+    ok_line, _ = validate_exact_line(out_text, expected_marker)
+    if not ok_line:
+        if len(stdout_bytes.strip()) == 0 and len(stderr_bytes.strip()) == 0:
+            return "premature_exit"
+        return "missing_marker"
+    return "ok"
 
 
 def read_netns(pid: int) -> str | None:
@@ -505,41 +562,62 @@ def read_cgroup_metrics(cgroup_dir: str | None) -> dict[str, int | str | None]:
     }
 
 
-def collect_tree_mem_kb(root_pids: Iterable[int]) -> tuple[int | None, int | None, list[int]]:
+def collect_tree_mem_kb(root_pids: Iterable[int]) -> tuple[int | None, int | None, list[int], bool, str]:
     """Deduplicate PID tree and sum VmRSS and PSS independently.
 
-    Returns (None, None, []) when no requested PIDs are readable.
+    Returns (rss_kb, pss_kb, pids, complete, note). Marks complete=False if any
+    requested root PID cannot be read or any discovered PID lacks VmRSS/PSS/children info.
     """
+    roots = [p for p in root_pids if p and p > 0]
+    if not roots:
+        return None, None, [], False, "no_root_pids"
     seen: set[int] = set()
-    queue = [p for p in root_pids if p and p > 0]
+    queue = list(roots)
     total_rss = 0
     total_pss = 0
     rss_seen = False
     pss_seen = False
+    incomplete_reasons: list[str] = []
     while queue:
         pid = queue.pop()
         if pid in seen:
             continue
         seen.add(pid)
+        st = read_proc_state(pid)
+        if st is None or st in ("Z", "X", "x"):
+            incomplete_reasons.append(f"pid_{pid}_state_{st}")
+            continue
         rss = read_proc_status_int(pid, "VmRSS")
-        if rss is not None:
+        if rss is None:
+            incomplete_reasons.append(f"pid_{pid}_missing_rss")
+        else:
             total_rss += rss
             rss_seen = True
         pss = read_smaps_pss_kb(pid)
-        if pss is not None:
+        if pss is None:
+            incomplete_reasons.append(f"pid_{pid}_missing_pss")
+        else:
             total_pss += pss
             pss_seen = True
+        task_dir = f"/proc/{pid}/task"
         try:
-            for tid in os.listdir(f"/proc/{pid}/task"):
-                with open(f"/proc/{pid}/task/{tid}/children", "r") as cf:
+            tids = os.listdir(task_dir)
+        except OSError:
+            incomplete_reasons.append(f"pid_{pid}_unreadable_tasks")
+            continue
+        for tid in tids:
+            try:
+                with open(f"{task_dir}/{tid}/children", "r") as cf:
                     for tok in cf.read().split():
                         if tok.isdigit():
                             cp = int(tok)
                             if cp not in seen:
                                 queue.append(cp)
-        except OSError:
-            pass
-    return (total_rss if rss_seen else None), (total_pss if pss_seen else None), sorted(seen)
+            except OSError:
+                incomplete_reasons.append(f"pid_{pid}_tid_{tid}_unreadable_children")
+    complete = len(incomplete_reasons) == 0 and rss_seen and pss_seen
+    note = "complete" if complete else ";".join(incomplete_reasons[:5])
+    return (total_rss if rss_seen else None), (total_pss if pss_seen else None), sorted(seen), complete, note
 
 
 def verify_overlap(
@@ -633,80 +711,362 @@ def collect_build_and_host_metadata(repo_root: str, bin_path: str) -> dict[str, 
     }
 
 
+def _is_finite_number(raw: Any) -> float | None:
+    if raw is None or raw == "" or raw == "null" or raw == "None":
+        return None
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
 def evaluate_methodology(
     meta: dict[str, Any],
     warmups: list[dict[str, Any]],
     attempts: list[dict[str, Any]],
     memory_rows: list[dict[str, Any]],
     leftovers: dict[str, Any],
+    *,
+    run_dir: str | None = None,
+    throughput_rows: list[dict[str, Any]] | None = None,
+    throughput_jobs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Produce explicit PASS/FAIL methodology validation checks."""
+    """Strict PASS/FAIL methodology validator covering latency, memory, throughput, and provenance.
+
+    Rejects metadata-only datasets, missing mandatory files/fields, unknown revisions,
+    missing sessions, duplicate attempts, schedule mismatches, invalid/non-finite
+    timings, mismatched throughput math, invalid overlap samples, and leftovers.
+    """
     checks: list[dict[str, Any]] = []
 
-    def add(name: str, passed: bool, detail: str) -> None:
-        checks.append({"check": name, "status": "PASS" if passed else "FAIL", "detail": detail})
+    def add(name: str, passed: bool, detail: str, category: str = "overall") -> None:
+        checks.append({"check": name, "category": category, "status": "PASS" if passed else "FAIL", "detail": detail})
 
-    clean_build = (not meta.get("harness_dirty", True)) and (meta.get("embedded_vcs_modified") is False)
+    # 1. Mandatory evidence files (when run_dir is provided)
+    mandatory_files = [
+        "metadata.json",
+        "warmups.csv",
+        "attempts.csv",
+        "memory.csv",
+        "throughput.csv",
+        "throughput_jobs.csv",
+        "leftovers.json",
+    ]
+    missing_files: list[str] = []
+    if run_dir is not None:
+        for fn in mandatory_files:
+            p = os.path.join(run_dir, fn)
+            if not os.path.isfile(p) or os.path.getsize(p) == 0:
+                missing_files.append(fn)
+    add(
+        "mandatory_evidence_files",
+        len(missing_files) == 0,
+        "all present" if not missing_files else f"missing_or_empty={missing_files}",
+    )
+
+    # 2. Mandatory metadata fields & non-unknown provenance
+    required_meta = [
+        "suite", "strict", "sessions", "seeds", "warmup", "runs_per_session",
+        "binary_sha256", "harness_git_revision", "embedded_git_revision",
+        "compiler", "build_flags", "limits", "engines", "limit_checks",
+        "hash_check", "alpine_parity_check",
+    ]
+    missing_meta = [k for k in required_meta if k not in meta or meta[k] is None or meta[k] == "" or meta[k] == "unknown"]
+    add(
+        "mandatory_metadata_fields",
+        len(missing_meta) == 0,
+        "all populated" if not missing_meta else f"missing_or_unknown={missing_meta}",
+    )
+
+    clean_build = (meta.get("harness_dirty") is False) and (meta.get("embedded_vcs_modified") is False)
     add(
         "clean_committed_build",
         clean_build,
         f"harness_dirty={meta.get('harness_dirty')}, embedded_vcs_modified={meta.get('embedded_vcs_modified')}",
     )
 
-    hchk = meta.get("hash_check", {})
-    add("binary_hash_verified", bool(hchk.get("ok", True)), str(hchk.get("detail", "ok")))
+    hchk = meta.get("hash_check") or {}
+    hash_ok = hchk.get("ok") is True and (not meta.get("strict") or bool(hchk.get("expected")) or "matches" in str(hchk.get("detail", "")))
+    if hchk.get("ok") is True and not hchk.get("expected"):
+        # Legacy runs without --expected-sha256 must still have a valid 64-hex binary_sha256
+        bsha = str(meta.get("binary_sha256") or "")
+        hash_ok = len(bsha) == 64 and all(c in "0123456789abcdefABCDEF" for c in bsha)
+    add("binary_hash_verified", hash_ok, str(hchk.get("detail", "missing hash_check")))
 
-    achk = meta.get("alpine_parity_check", {})
-    add("alpine_identity_parity", bool(achk.get("ok", True)), str(achk.get("detail", "ok")))
+    achk = meta.get("alpine_parity_check") or {}
+    add("alpine_identity_parity", achk.get("ok") is True, str(achk.get("detail", "missing alpine_parity_check")))
 
-    lchks = meta.get("limit_checks", {})
-    lim_ok = bool(lchks) and all(bool(v.get("ok")) for v in lchks.values())
+    lchks = meta.get("limit_checks") or {}
+    lim_ok = bool(lchks) and all(v.get("ok") is True for v in lchks.values())
     add(
         "effective_limits_verified",
         lim_ok,
         ", ".join(f"{k}={v.get('ok')}" for k, v in sorted(lchks.items())) or "no limit checks recorded",
     )
 
-    wu_fails = sum(1 for r in warmups if r.get("status") != "ok")
-    add("warmups_all_passed", wu_fails == 0, f"warmup_attempts={len(warmups)}, warmup_failures={wu_fails}")
+    # 3. Expected sessions & distinct seeds
+    exp_sessions = int(meta.get("sessions") or 0) if isinstance(meta.get("sessions"), int) else 0
+    seeds = meta.get("seeds") if isinstance(meta.get("seeds"), list) else []
+    add(
+        "sessions_and_distinct_seeds",
+        exp_sessions >= 1 and len(seeds) == exp_sessions and len(set(seeds)) == exp_sessions,
+        f"sessions={exp_sessions}, seeds={seeds}",
+    )
+    expected_sessions_set = {str(i) for i in range(1, exp_sessions + 1)}
 
-    # Verify equal attempts across principal workloads per session
-    principal_counts: dict[tuple[str, str], int] = {}
+    # 4. Warmups completeness & zero failures
+    wu_fails = sum(1 for r in warmups if r.get("status") != "ok")
+    wu_sessions = {str(r.get("session", "")) for r in warmups}
+    wu_complete = len(warmups) > 0 and expected_sessions_set.issubset(wu_sessions) and wu_fails == 0
+    add(
+        "warmups_all_passed",
+        wu_complete,
+        f"warmup_attempts={len(warmups)}, warmup_failures={wu_fails}, sessions={sorted(wu_sessions)}",
+        category="latency",
+    )
+
+    # 5. Attempts completeness, uniqueness, schedule correspondence, finite timings
+    add("attempts_non_empty", len(attempts) > 0, f"attempts={len(attempts)}", category="latency")
+    seen_att_keys: set[tuple[str, str, str]] = set()
+    dup_att = 0
+    seen_orders: set[tuple[str, str]] = set()
+    dup_ord = 0
     bad_statuses = 0
+    bad_timings = 0
+    att_sessions: set[str] = set()
+    principal_counts: dict[tuple[str, str], int] = {}
+    exp_runs = int(meta.get("runs_per_session") or 0) if isinstance(meta.get("runs_per_session"), int) else 0
+    metric_cols = meta.get("summary_metrics") or [["total_ms", "total_ms"]]
+
     for r in attempts:
-        if r.get("status") not in ("ok", "fail", "timeout", "excluded"):
+        sess = str(r.get("session", ""))
+        wl = str(r.get("workload", ""))
+        att = str(r.get("attempt", ""))
+        ord_i = str(r.get("order", ""))
+        if sess != "0":
+            att_sessions.add(sess)
+        key = (sess, wl, att)
+        if key in seen_att_keys:
+            dup_att += 1
+        seen_att_keys.add(key)
+        okey = (sess, ord_i)
+        if ord_i != "" and okey in seen_orders:
+            dup_ord += 1
+        seen_orders.add(okey)
+        st = r.get("status")
+        if st not in ("ok", "fail", "timeout", "excluded"):
             bad_statuses += 1
+        if st == "ok":
+            for _mname, col in metric_cols:
+                if col in r:
+                    v = _is_finite_number(r.get(col))
+                    if v is None or v < 0:
+                        bad_timings += 1
         if r.get("is_principal") in (True, "true", "True", "1"):
-            key = (str(r.get("session", "1")), str(r.get("workload", "")))
-            principal_counts[key] = principal_counts.get(key, 0) + 1
+            principal_counts[(sess, wl)] = principal_counts.get((sess, wl), 0) + 1
+
     uniq_counts = sorted(set(principal_counts.values()))
     add(
-        "equal_principal_sample_counts",
-        len(uniq_counts) <= 1,
-        f"counts_per_session_workload={uniq_counts}",
+        "attempts_unique_and_ordered",
+        dup_att == 0 and dup_ord == 0,
+        f"dup_attempt_keys={dup_att}, dup_orders={dup_ord}",
+        category="latency",
     )
-    add("no_invalid_attempt_status", bad_statuses == 0, f"invalid_statuses={bad_statuses}")
+    add(
+        "equal_principal_sample_counts",
+        bool(principal_counts) and len(uniq_counts) == 1 and (exp_runs == 0 or uniq_counts[0] == exp_runs),
+        f"counts_per_session_workload={uniq_counts}, expected_runs={exp_runs}",
+        category="latency",
+    )
+    add(
+        "all_sessions_present_in_attempts",
+        exp_sessions >= 1 and expected_sessions_set.issubset(att_sessions),
+        f"expected={sorted(expected_sessions_set)}, found={sorted(att_sessions)}",
+        category="latency",
+    )
+    add("no_invalid_attempt_status", bad_statuses == 0, f"invalid_statuses={bad_statuses}", category="latency")
+    add("valid_finite_attempt_timings", len(attempts) > 0 and bad_timings == 0, f"bad_timings={bad_timings}", category="latency")
 
-    invalid_overlap = sum(
-        1 for m in memory_rows if str(m.get("verified_overlap", "")).lower() != "true"
+    # Schedule correspondence check (when run_dir has schedules/session-*.json)
+    sched_ok = True
+    sched_detail = "no run_dir schedule check"
+    mem_sched_ok = True
+    mem_sched_detail = "no run_dir schedule check"
+    tp_sched_ok = True
+    tp_sched_detail = "no run_dir schedule check"
+    mem_keys_seen = {
+        (str(m.get("session", "")), str(m.get("concurrency", "")), str(m.get("runtime", "")), str(m.get("rep", "")))
+        for m in memory_rows
+    }
+    tp_keys_seen = {
+        (str(t.get("session", "")), str(t.get("concurrency", "")), str(t.get("runtime", "")), str(t.get("rep", "")))
+        for t in (throughput_rows or [])
+    }
+    if run_dir is not None and exp_sessions >= 1:
+        missing_sched = []
+        mismatch_sched = []
+        mem_mismatch = []
+        tp_mismatch = []
+        for s_idx in range(1, exp_sessions + 1):
+            sp = os.path.join(run_dir, "schedules", f"session-{s_idx}.json")
+            if not os.path.isfile(sp):
+                missing_sched.append(f"session-{s_idx}.json")
+                continue
+            try:
+                with open(sp, "r") as sf:
+                    sobj = json.load(sf)
+            except (OSError, json.JSONDecodeError):
+                mismatch_sched.append(f"session-{s_idx}.json:unreadable")
+                continue
+            sched_seq = {(str(s_idx), str(item[0]), str(item[1])) for item in sobj.get("sequential", [])}
+            found_seq = {(s, w, a) for (s, w, a) in seen_att_keys if s == str(s_idx)}
+            if sched_seq != found_seq:
+                mismatch_sched.append(f"session-{s_idx}:sched={len(sched_seq)},att={len(found_seq)}")
+            if "memory_waves" in sobj:
+                sched_mem = {(str(s_idx), str(it[0]), str(it[1]), str(it[2])) for it in sobj["memory_waves"]}
+                found_mem = {k for k in mem_keys_seen if k[0] == str(s_idx)}
+                if sched_mem != found_mem:
+                    mem_mismatch.append(f"session-{s_idx}:sched={len(sched_mem)},mem={len(found_mem)}")
+            if "throughput_waves" in sobj:
+                sched_tp = {(str(s_idx), str(it[0]), str(it[1]), str(it[2])) for it in sobj["throughput_waves"]}
+                found_tp = {k for k in tp_keys_seen if k[0] == str(s_idx)}
+                if sched_tp != found_tp:
+                    tp_mismatch.append(f"session-{s_idx}:sched={len(sched_tp)},tp={len(found_tp)}")
+        sched_ok = not missing_sched and not mismatch_sched
+        sched_detail = "1:1 match" if sched_ok else f"missing={missing_sched}, mismatch={mismatch_sched}"
+        mem_sched_ok = not missing_sched and not mem_mismatch
+        mem_sched_detail = "1:1 match" if mem_sched_ok else f"missing={missing_sched}, mismatch={mem_mismatch}"
+        tp_sched_ok = not missing_sched and not tp_mismatch
+        tp_sched_detail = "1:1 match" if tp_sched_ok else f"missing={missing_sched}, mismatch={tp_mismatch}"
+    add("schedule_correspondence", sched_ok, sched_detail, category="latency")
+
+    # 6. Memory integrity
+    mem_sessions = {str(m.get("session", "")) for m in memory_rows}
+    invalid_overlap = sum(1 for m in memory_rows if str(m.get("verified_overlap", "")).lower() != "true")
+    bad_mem_vals = 0
+    for m in memory_rows:
+        ov = str(m.get("verified_overlap", "")).lower() == "true"
+        rss = _is_finite_number(m.get("tree_rss_mib"))
+        pss = _is_finite_number(m.get("tree_pss_mib"))
+        if ov and (rss is None or pss is None or rss <= 0 or pss <= 0):
+            bad_mem_vals += 1
+        if not ov and (rss is not None or pss is not None):
+            bad_mem_vals += 1
+    add(
+        "memory_non_empty_all_sessions",
+        len(memory_rows) > 0 and expected_sessions_set.issubset(mem_sessions) and mem_sched_ok,
+        f"memory_samples={len(memory_rows)}, sessions={sorted(mem_sessions)}, schedule={mem_sched_detail}",
+        category="memory",
     )
     add(
         "memory_overlap_integrity",
-        invalid_overlap == 0,
-        f"memory_samples={len(memory_rows)}, invalid_overlap={invalid_overlap}",
+        len(memory_rows) > 0 and invalid_overlap == 0 and bad_mem_vals == 0,
+        f"memory_samples={len(memory_rows)}, invalid_overlap={invalid_overlap}, bad_mem_vals={bad_mem_vals}",
+        category="memory",
     )
 
-    after = leftovers.get("after_recovery", {})
-    leftover_total = sum(len(v) for v in after.values() if isinstance(v, list))
-    cleanup_errors = after.get("cleanup_errors", []) if isinstance(after, dict) else []
+    # 7. Throughput integrity & recalculation check
+    tp_rows = throughput_rows if throughput_rows is not None else []
+    tp_jobs = throughput_jobs if throughput_jobs is not None else []
+    tp_sessions = {str(t.get("session", "")) for t in tp_rows}
+    tp_math_errs = 0
+    tp_job_timing_errs = 0
+    dup_tp_jobs = 0
+    seen_tp_job_keys: set[tuple[str, str, str, str, str]] = set()
+    jobs_by_wave: dict[tuple[str, str, str, str], list[dict[str, str]]] = {}
+    for jb in tp_jobs:
+        wk = (str(jb.get("session", "")), str(jb.get("concurrency", "")), str(jb.get("runtime", "")), str(jb.get("rep", "")))
+        jk = (*wk, str(jb.get("job_idx", "")))
+        if jk in seen_tp_job_keys:
+            dup_tp_jobs += 1
+        seen_tp_job_keys.add(jk)
+        jobs_by_wave.setdefault(wk, []).append(jb)
+        s_ns = _is_finite_number(jb.get("start_ns"))
+        e_ns = _is_finite_number(jb.get("end_ns"))
+        el_ms = _is_finite_number(jb.get("elapsed_ms"))
+        if s_ns is None or e_ns is None or el_ms is None or e_ns < s_ns:
+            tp_job_timing_errs += 1
+        elif abs(((e_ns - s_ns) / 1e6) - el_ms) > 0.05:
+            tp_job_timing_errs += 1
+
+    if tp_rows and not tp_jobs:
+        tp_math_errs += 1
+
+    for t in tp_rows:
+        wk = (str(t.get("session", "")), str(t.get("concurrency", "")), str(t.get("runtime", "")), str(t.get("rep", "")))
+        try:
+            conc = int(t.get("concurrency"))
+            atts = int(t.get("attempts"))
+            succ = int(t.get("successes"))
+            fails = int(t.get("failures"))
+            tos = int(t.get("timeouts"))
+        except (TypeError, ValueError):
+            tp_math_errs += 1
+            continue
+        if atts != conc or (succ + fails + tos) != atts:
+            tp_math_errs += 1
+            continue
+        el_ms = _is_finite_number(t.get("elapsed_ms"))
+        jps = _is_finite_number(t.get("jobs_per_sec"))
+        if el_ms is None or el_ms <= 0 or jps is None:
+            tp_math_errs += 1
+            continue
+        expected_jps = succ / (el_ms / 1000.0)
+        if abs(expected_jps - jps) > 0.02:
+            tp_math_errs += 1
+        if tp_jobs:
+            wjobs = jobs_by_wave.get(wk, [])
+            if len(wjobs) != conc:
+                tp_math_errs += 1
+            else:
+                j_ok = sum(1 for j in wjobs if j.get("status") == "ok")
+                j_to = sum(1 for j in wjobs if j.get("status") == "timeout")
+                j_fa = len(wjobs) - j_ok - j_to
+                if j_ok != succ or j_to != tos or j_fa != fails:
+                    tp_math_errs += 1
+
     add(
-        "zero_leftovers_after_recovery",
-        leftover_total == 0 and len(cleanup_errors) == 0,
-        f"after_recovery_leftovers={leftover_total}, cleanup_errors={len(cleanup_errors)}",
+        "throughput_non_empty_all_sessions",
+        len(tp_rows) > 0 and expected_sessions_set.issubset(tp_sessions) and tp_sched_ok,
+        f"throughput_waves={len(tp_rows)}, jobs={len(tp_jobs)}, sessions={sorted(tp_sessions)}, schedule={tp_sched_detail}",
+        category="throughput",
     )
+    add(
+        "throughput_math_and_timing",
+        len(tp_rows) > 0 and tp_math_errs == 0 and tp_job_timing_errs == 0 and dup_tp_jobs == 0,
+        f"tp_math_errs={tp_math_errs}, tp_job_timing_errs={tp_job_timing_errs}, dup_tp_jobs={dup_tp_jobs}",
+        category="throughput",
+    )
+
+    # 8. Cleanup / leftover check
+    after = leftovers.get("after_recovery") if isinstance(leftovers, dict) else None
+    if not isinstance(after, dict):
+        add("zero_leftovers_after_recovery", False, "missing leftovers.after_recovery")
+    else:
+        leftover_total = sum(len(v) for v in after.values() if isinstance(v, list))
+        cleanup_errors = after.get("cleanup_errors", []) if isinstance(after.get("cleanup_errors"), list) else ["invalid"]
+        add(
+            "zero_leftovers_after_recovery",
+            leftover_total == 0 and len(cleanup_errors) == 0,
+            f"after_recovery_leftovers={leftover_total}, cleanup_errors={len(cleanup_errors)}",
+        )
+
+    def _cat_verdict(cat: str) -> str:
+        rel = [c for c in checks if c["category"] == cat]
+        return "PASS" if (rel and all(c["status"] == "PASS" for c in rel)) else "FAIL"
 
     overall = all(c["status"] == "PASS" for c in checks)
-    return {"overall": "PASS" if overall else "FAIL", "checks": checks}
+    return {
+        "overall": "PASS" if overall else "FAIL",
+        "verdicts": {
+            "latency": _cat_verdict("latency"),
+            "memory": _cat_verdict("memory"),
+            "throughput": _cat_verdict("throughput"),
+            "overall": "PASS" if overall else "FAIL",
+        },
+        "checks": checks,
+    }
 
 
 def _read_csv_if_exists(path: str) -> list[dict[str, str]]:
@@ -724,6 +1084,7 @@ def write_report_from_run_dir(run_dir: str) -> dict[str, Any]:
     attempts = _read_csv_if_exists(os.path.join(run_dir, "attempts.csv"))
     memory_rows = _read_csv_if_exists(os.path.join(run_dir, "memory.csv"))
     throughput_rows = _read_csv_if_exists(os.path.join(run_dir, "throughput.csv"))
+    throughput_jobs = _read_csv_if_exists(os.path.join(run_dir, "throughput_jobs.csv"))
     leftovers_path = os.path.join(run_dir, "leftovers.json")
     if os.path.exists(leftovers_path):
         with open(leftovers_path, "r") as lf:
@@ -799,17 +1160,21 @@ def write_report_from_run_dir(run_dir: str) -> dict[str, Any]:
         for r in summary_rows:
             w.writerow({k: fmt_csv(r[k]) for k in sum_fields})
 
-    validation = evaluate_methodology(meta, warmups, attempts, memory_rows, leftovers)
+    validation = evaluate_methodology(
+        meta, warmups, attempts, memory_rows, leftovers,
+        run_dir=run_dir, throughput_rows=throughput_rows, throughput_jobs=throughput_jobs,
+    )
     with open(os.path.join(run_dir, "validation.json"), "w") as f:
         json.dump(validation, f, indent=2)
 
     # Render Markdown report
     suite = meta.get("suite", "unknown").upper()
+    vmap = validation.get("verdicts", {})
     md: list[str] = [
         f"# Silo {suite} Benchmark Report (Publication Harness)",
         "",
         f"- **Run ID:** `{os.path.basename(run_dir)}`",
-        f"- **Methodology Validation:** **`{validation['overall']}`**",
+        f"- **Methodology Validation:** **`{validation['overall']}`** (latency=`{vmap.get('latency')}`, memory=`{vmap.get('memory')}`, throughput=`{vmap.get('throughput')}`)",
         f"- **Timestamp (UTC):** `{meta.get('timestamp_utc')}`",
         f"- **Harness Git Revision:** `{meta.get('harness_git_revision')}` (dirty: `{meta.get('harness_dirty')}`)",
         f"- **Embedded Binary Revision:** `{meta.get('embedded_git_revision')}` (vcs.modified: `{meta.get('embedded_vcs_modified')}`)",
@@ -840,7 +1205,7 @@ def write_report_from_run_dir(run_dir: str) -> dict[str, Any]:
         md.extend([
             "",
             f"- **QEMU artifacts:** kernel=`{qa.get('kernel_path')}` (sha256=`{qa.get('kernel_sha256')}`, `{qa.get('kernel_bytes')}` B), "
-            f"initrd_fast_sha256=`{qa.get('initrd_fast_sha256')}`, initrd_sleep_sha256=`{qa.get('initrd_sleep_sha256')}`, "
+            f"initrd_fast_sha256=`{qa.get('initrd_fast_sha256')}`, initrd_barrier_sha256=`{qa.get('initrd_barrier_sha256') or qa.get('initrd_sleep_sha256')}`, "
             f"busybox_sha256=`{qa.get('busybox_sha256')}`, ksm=`{qa.get('ksm_run')}`",
             f"- **QEMU q35 argv:** `{json.dumps(qa.get('q35_argv'))}`",
             f"- **QEMU microvm argv:** `{json.dumps(qa.get('microvm_argv'))}`",
@@ -919,7 +1284,9 @@ def write_report_from_run_dir(run_dir: str) -> dict[str, Any]:
         "- **Unavailable values:** Reported as `null`, never fabricated zeros.",
         "- **Tail statistics:** R-7 linear interpolation; `P99` is suppressed (`null (n<1000)`) below 1,000 valid samples.",
         "- **Security boundary differences:** Silo shares the host Linux kernel (namespaces, OverlayFS, cgroups v2, cap drop, `no_new_privs`, seccomp-bpf). Podman provides a full OCI engine (`conmon` + `crun`/registries/Compose). KVM/QEMU enforces hardware virtualization with a separate guest kernel.",
-        f"- **Offline regeneration:** `python3 scripts/bench_driver.py regen {run_dir}`",
+        "- **Memory barrier differences:** CLI and KVM suites synchronize concurrent memory waves with stdin-pipe readiness/release acknowledgements (`BENCH_READY` / `BENCH_RELEASED`). HTTP run APIs lack bidirectional stdin streaming, so the API suite verifies in-guest readiness (`BENCH_READY` marker file in Silo `upper_dir`, demuxed `BENCH_READY` stdout in Podman logs) and releases all held workloads simultaneously via each engine's HTTP kill endpoint.",
+        "- **KVM serial diagnostics:** QEMU runs with `-chardev stdio,id=ser0,signal=off` and `loglevel=3 panic=-1` so normal boots remain quiet while kernel errors, oopses, and panics are preserved in per-failure diagnostic logs.",
+        f"- **Offline regeneration:** `python3 scripts/bench_driver.py regen {run_dir} --strict`",
         "",
     ])
 
