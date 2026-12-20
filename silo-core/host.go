@@ -653,6 +653,8 @@ func run(cfg *RunConfig) (code int) {
 		_ = goW.Close()
 		return 1
 	}
+	// Measure payload execution monotonically from pre-exec release until cmd.Wait() returns.
+	execStart := time.Now()
 	_, _ = goW.Write([]byte{1})
 	started = true
 	_ = readyR.Close()
@@ -679,7 +681,9 @@ func run(cfg *RunConfig) (code int) {
 		fmt.Fprintf(os.Stderr, "\nSilo: Execution timeout reached (%v). Terminating container PID %d...\n", cfg.Timeout, cmd.Process.Pid)
 		_ = cmd.Process.Kill()
 		<-done
+		elapsed := time.Since(execStart)
 		reportTimeout(cmd.Process.Pid, cfg.Timeout, limits)
+		writeExecutionSummaryIPC(collectExecutionSummary(cgroupDir, 124, elapsed))
 		return 124
 
 	case sig := <-sigChan:
@@ -704,22 +708,32 @@ func run(cfg *RunConfig) (code int) {
 		}
 	}
 
+	elapsed := time.Since(execStart)
+
 	logCPUStats(cmd.Process.Pid, limits)
 
 	catastrophe := inspectCgroup(cmd.Process.Pid, limits)
+	exitCode := 0
 	if cmdErr != nil {
 		if exitError, ok := cmdErr.(*exec.ExitError); ok {
 			if ws, ok := exitError.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-				return 128 + int(ws.Signal())
+				exitCode = 128 + int(ws.Signal())
+			} else {
+				exitCode = exitError.ExitCode()
 			}
-			return exitError.ExitCode()
+		} else {
+			exitCode = 1
 		}
-		return 1
+	} else if catastrophe {
+		exitCode = 1
 	}
-	if catastrophe {
-		return 1
+
+	summary := collectExecutionSummary(cgroupDir, exitCode, elapsed)
+	writeExecutionSummaryIPC(summary)
+	if exitCode == 0 && !interrupted {
+		printExecutionSummary(os.Stderr, summary)
 	}
-	return 0
+	return exitCode
 }
 
 const maxRetainedLogs = 50

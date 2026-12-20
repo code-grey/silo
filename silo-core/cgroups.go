@@ -3,12 +3,15 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"math"
 	"os"
 	"os/user"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -300,23 +303,201 @@ func readKeyValueFile(path string) map[string]string {
 	return result
 }
 
+// ExecutionSummary captures final per-execution cgroup and timing metrics after
+// the container child exits and before cgroup teardown. Pointer fields remain nil
+// (JSON null, CLI "N/A") when the underlying kernel metric is unavailable.
+//
+// Measurement boundary: ElapsedMs is measured with Go's monotonic clock from the
+// pre-exec release handshake (just before signalling the child to invoke syscall.Exec)
+// until cmd.Wait() returns. It excludes image resolution, OverlayFS setup, and
+// namespace/cgroup creation before release, and includes process exit cleanup
+// prior to wait(2) returning.
+type ExecutionSummary struct {
+	ExitCode         int     `json:"exit_code"`
+	ElapsedMs        float64 `json:"elapsed_ms"`
+	MemoryPeakBytes  *int64  `json:"memory_peak_bytes"`
+	CPUUsageUsec     *int64  `json:"cpu_usage_usec"`
+	CPUUserUsec      *int64  `json:"cpu_user_usec"`
+	CPUSystemUsec    *int64  `json:"cpu_system_usec"`
+	CPUThrottledNr   *int64  `json:"cpu_throttled_nr"`
+	CPUThrottledUsec *int64  `json:"cpu_throttled_usec"`
+}
+
+// cpuStatDetails preserves presence/absence of individual cpu.stat counters.
+type cpuStatDetails struct {
+	UsageUsec     *int64
+	UserUsec      *int64
+	SystemUsec    *int64
+	ThrottledNr   *int64
+	ThrottledUsec *int64
+}
+
+func parseOptionalNonNegInt64(raw string) *int64 {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || v < 0 {
+		return nil
+	}
+	return &v
+}
+
+// readPeakMemoryBytes reads memory.peak as bytes, returning nil if missing or invalid.
+func readPeakMemoryBytes(cgroupDir string) *int64 {
+	if cgroupDir == "" {
+		return nil
+	}
+	peakData, err := os.ReadFile(filepath.Join(cgroupDir, "memory.peak"))
+	if err != nil {
+		return nil
+	}
+	return parseOptionalNonNegInt64(string(peakData))
+}
+
 // readPeakMemory reads memory.peak for a container cgroup, returning "N/A" if unavailable.
 func readPeakMemory(cgroupDir string) string {
-	peakData, _ := os.ReadFile(filepath.Join(cgroupDir, "memory.peak"))
-	peakStr := strings.TrimSpace(string(peakData))
-	if peakStr == "" {
+	peak := readPeakMemoryBytes(cgroupDir)
+	if peak == nil {
 		return "N/A"
 	}
-	return peakStr
+	return strconv.FormatInt(*peak, 10)
+}
+
+// readCPUStatDetails reads cpu.stat counters without fabricating zeros for missing keys.
+func readCPUStatDetails(cgroupDir string) cpuStatDetails {
+	if cgroupDir == "" {
+		return cpuStatDetails{}
+	}
+	stats := readKeyValueFile(filepath.Join(cgroupDir, "cpu.stat"))
+	if len(stats) == 0 {
+		return cpuStatDetails{}
+	}
+	return cpuStatDetails{
+		UsageUsec:     parseOptionalNonNegInt64(stats["usage_usec"]),
+		UserUsec:      parseOptionalNonNegInt64(stats["user_usec"]),
+		SystemUsec:    parseOptionalNonNegInt64(stats["system_usec"]),
+		ThrottledNr:   parseOptionalNonNegInt64(stats["nr_throttled"]),
+		ThrottledUsec: parseOptionalNonNegInt64(stats["throttled_usec"]),
+	}
 }
 
 // readCPUStatMetrics extracts CPU usage and CFS throttling counters from cpu.stat.
 func readCPUStatMetrics(cgroupDir string) (usageUsec, nrThrottled, throttledUsec int64) {
-	stats := readKeyValueFile(filepath.Join(cgroupDir, "cpu.stat"))
-	usageUsec, _ = strconv.ParseInt(stats["usage_usec"], 10, 64)
-	nrThrottled, _ = strconv.ParseInt(stats["nr_throttled"], 10, 64)
-	throttledUsec, _ = strconv.ParseInt(stats["throttled_usec"], 10, 64)
+	d := readCPUStatDetails(cgroupDir)
+	if d.UsageUsec != nil {
+		usageUsec = *d.UsageUsec
+	}
+	if d.ThrottledNr != nil {
+		nrThrottled = *d.ThrottledNr
+	}
+	if d.ThrottledUsec != nil {
+		throttledUsec = *d.ThrottledUsec
+	}
 	return usageUsec, nrThrottled, throttledUsec
+}
+
+// collectExecutionSummary gathers final per-execution resource metrics from the
+// container cgroup before teardown. Missing metrics stay nil (never zero-filled).
+func collectExecutionSummary(cgroupDir string, exitCode int, elapsed time.Duration) ExecutionSummary {
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	elapsedMs := math.Round(float64(elapsed.Nanoseconds())/1e3) / 1e3
+	cpu := readCPUStatDetails(cgroupDir)
+	return ExecutionSummary{
+		ExitCode:         exitCode,
+		ElapsedMs:        elapsedMs,
+		MemoryPeakBytes:  readPeakMemoryBytes(cgroupDir),
+		CPUUsageUsec:     cpu.UsageUsec,
+		CPUUserUsec:      cpu.UserUsec,
+		CPUSystemUsec:    cpu.SystemUsec,
+		CPUThrottledNr:   cpu.ThrottledNr,
+		CPUThrottledUsec: cpu.ThrottledUsec,
+	}
+}
+
+func formatOptionalBytes(b *int64) string {
+	if b == nil {
+		return "N/A"
+	}
+	return formatBytes(*b)
+}
+
+func formatDurationUsec(usec int64) string {
+	if usec < 1000 {
+		return fmt.Sprintf("%d µs", usec)
+	}
+	return fmt.Sprintf("%.2f ms", float64(usec)/1000.0)
+}
+
+func formatOptionalUsec(u *int64) string {
+	if u == nil {
+		return "N/A"
+	}
+	return formatDurationUsec(*u)
+}
+
+func formatOptionalThrottle(nr, dur *int64) string {
+	if nr == nil && dur == nil {
+		return "N/A"
+	}
+	nrStr := "N/A"
+	if nr != nil {
+		nrStr = fmt.Sprintf("%dx", *nr)
+	}
+	return fmt.Sprintf("%s (%s)", nrStr, formatOptionalUsec(dur))
+}
+
+// formatExecutionSummary renders a compact single-line human-readable resource summary.
+func formatExecutionSummary(sum ExecutionSummary) string {
+	return fmt.Sprintf(
+		"Silo: Summary | exit=%d | elapsed=%.2f ms | mem_peak=%s | cpu=%s (user %s, sys %s) | throttled=%s",
+		sum.ExitCode,
+		sum.ElapsedMs,
+		formatOptionalBytes(sum.MemoryPeakBytes),
+		formatOptionalUsec(sum.CPUUsageUsec),
+		formatOptionalUsec(sum.CPUUserUsec),
+		formatOptionalUsec(sum.CPUSystemUsec),
+		formatOptionalThrottle(sum.CPUThrottledNr, sum.CPUThrottledUsec),
+	)
+}
+
+func printExecutionSummary(w io.Writer, sum ExecutionSummary) {
+	if w == nil {
+		return
+	}
+	_, _ = fmt.Fprintln(w, formatExecutionSummary(sum))
+}
+
+const summaryIPCEnv = "SILO_SUMMARY_FD"
+
+// writeExecutionSummaryIPC writes the structured JSON ExecutionSummary to the dedicated
+// anonymous pipe fd provided by `silo serve`. It never falls back to stdout/stderr or logs.
+func writeExecutionSummaryIPC(sum ExecutionSummary) {
+	raw := strings.TrimSpace(os.Getenv(summaryIPCEnv))
+	if raw == "" {
+		return
+	}
+	fd, err := strconv.Atoi(raw)
+	if err != nil || fd < 3 {
+		return
+	}
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return
+	}
+	f := os.NewFile(uintptr(fd), "silo-summary-ipc")
+	if f == nil {
+		return
+	}
+	defer f.Close()
+	data, err := json.Marshal(sum)
+	if err != nil {
+		return
+	}
+	_, _ = f.Write(append(data, '\n'))
 }
 
 // logCPUStats prints Cgroups v2 cpu.stat telemetry to stderr when CPU limits are active.

@@ -676,6 +676,167 @@ func TestE2E_ResourceFlags(t *testing.T) {
 		if !strings.Contains(stderr, "CPU telemetry") {
 			t.Errorf("Expected CPU telemetry in stderr, got: %s", stderr)
 		}
+		if !strings.Contains(stderr, "Silo: Summary | exit=0 |") {
+			t.Errorf("Expected compact CLI summary in stderr, got: %s", stderr)
+		}
+	})
+
+	t.Run("CLI_Resource_Summary_No_CPULimit_And_ShortLived", func(t *testing.T) {
+		// Short-lived program with NO --cpus flag: stdout must be untouched and stderr must carry summary.
+		stdout, stderr, code := runSilo(t, "", "run", "--image", "alpine", "/bin/sh", "-c", "printf 'SHORT_OK\\n'")
+		if code != 0 {
+			t.Fatalf("Expected short-lived command to succeed (code %d). Stderr: %s", code, stderr)
+		}
+		if stdout != "SHORT_OK\n" {
+			t.Errorf("Expected clean stdout 'SHORT_OK\\n', got %q", stdout)
+		}
+		for _, want := range []string{"Silo: Summary |", "exit=0", "elapsed=", "mem_peak=", "cpu=", "throttled="} {
+			if !strings.Contains(stderr, want) {
+				t.Errorf("Expected %q in stderr summary, got:\n%s", want, stderr)
+			}
+		}
+
+		// Ultra short-lived /bin/true produces empty stdout and valid summary on stderr.
+		trueOut, trueErr, trueCode := runSilo(t, "", "run", "--image", "alpine", "/bin/true")
+		if trueCode != 0 {
+			t.Fatalf("Expected /bin/true to succeed (code %d). Stderr: %s", trueCode, trueErr)
+		}
+		if trueOut != "" {
+			t.Errorf("Expected empty stdout for /bin/true, got %q", trueOut)
+		}
+		if !strings.Contains(trueErr, "Silo: Summary | exit=0 |") {
+			t.Errorf("Expected CLI summary for /bin/true on stderr, got:\n%s", trueErr)
+		}
+	})
+
+	t.Run("API_Resource_Summary_And_Concurrent_Isolation", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("Failed to pick ephemeral port: %v", err)
+		}
+		addr := ln.Addr().String()
+		_ = ln.Close()
+
+		rtDir := t.TempDir()
+		cmd := exec.Command(siloBinaryPath(t), "serve", "--addr", addr, "--max-concurrent", "4")
+		cmd.Env = append(os.Environ(), "SILO_RUNTIME_DIR="+rtDir)
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("Failed to start silo serve: %v", err)
+		}
+		defer func() {
+			_ = cmd.Process.Signal(os.Interrupt)
+			_ = cmd.Wait()
+		}()
+
+		client := &http.Client{Timeout: 15 * time.Second}
+		baseURL := "http://" + addr
+		ready := false
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			if resp, err := client.Get(baseURL + "/api/health"); err == nil {
+				_ = resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					ready = true
+					break
+				}
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if !ready {
+			t.Fatalf("silo serve did not become healthy at %s", baseURL)
+		}
+
+		type jobSpec struct {
+			marker string
+			cmd    string
+			cpus   float64
+		}
+		jobs := []jobSpec{
+			{marker: "CONC_FAST_0", cmd: "echo CONC_FAST_0", cpus: 0},
+			{marker: "CONC_SLOW_1", cmd: "sleep 0.25; echo CONC_SLOW_1", cpus: 0},
+			{marker: "CONC_CPU_2", cmd: "i=0; while [ $i -lt 3000 ]; do i=$((i+1)); done; echo CONC_CPU_2", cpus: 0.25},
+			{marker: "CONC_FAST_3", cmd: "sleep 0.1; echo CONC_FAST_3", cpus: 0.5},
+		}
+
+		type jobResult struct {
+			spec jobSpec
+			code int
+			body string
+			err  error
+		}
+		resCh := make(chan jobResult, len(jobs))
+		for _, j := range jobs {
+			go func(spec jobSpec) {
+				payload, _ := json.Marshal(map[string]any{
+					"image":   "alpine",
+					"command": []string{"/bin/sh", "-c", spec.cmd},
+					"memory":  "32m",
+					"cpus":    spec.cpus,
+					"timeout": "5s",
+				})
+				resp, err := client.Post(baseURL+"/api/run", "application/json", bytes.NewReader(payload))
+				if err != nil {
+					resCh <- jobResult{spec: spec, err: err}
+					return
+				}
+				defer resp.Body.Close()
+				raw, _ := io.ReadAll(resp.Body)
+				resCh <- jobResult{spec: spec, code: resp.StatusCode, body: string(raw)}
+			}(j)
+		}
+
+		requiredKeys := []string{
+			"exit_code", "elapsed_ms", "memory_peak_bytes",
+			"cpu_usage_usec", "cpu_user_usec", "cpu_system_usec",
+			"cpu_throttled_nr", "cpu_throttled_usec",
+		}
+		var slowElapsed float64
+		var fastElapsed float64
+		for i := 0; i < len(jobs); i++ {
+			jr := <-resCh
+			if jr.err != nil {
+				t.Fatalf("concurrent job %s failed: %v", jr.spec.marker, jr.err)
+			}
+			if jr.code != http.StatusOK {
+				t.Fatalf("concurrent job %s HTTP %d: %s", jr.spec.marker, jr.code, jr.body)
+			}
+			var parsed map[string]any
+			if err := json.Unmarshal([]byte(jr.body), &parsed); err != nil {
+				t.Fatalf("job %s invalid JSON: %v (%s)", jr.spec.marker, err, jr.body)
+			}
+			stdout := strings.TrimSpace(fmt.Sprint(parsed["stdout"]))
+			if stdout != jr.spec.marker {
+				t.Errorf("job %s stdout mismatch (possible cross-run mixing!): got %q", jr.spec.marker, stdout)
+			}
+			resObj, ok := parsed["resources"].(map[string]any)
+			if !ok || resObj == nil {
+				t.Fatalf("job %s missing structured resources object: %s", jr.spec.marker, jr.body)
+			}
+			for _, k := range requiredKeys {
+				if _, exists := resObj[k]; !exists {
+					t.Errorf("job %s resources missing key %q: %s", jr.spec.marker, k, jr.body)
+				}
+			}
+			if resObj["exit_code"] != float64(0) {
+				t.Errorf("job %s expected resources.exit_code=0, got %v", jr.spec.marker, resObj["exit_code"])
+			}
+			elapsed, ok := resObj["elapsed_ms"].(float64)
+			if !ok || elapsed < 0 {
+				t.Errorf("job %s invalid elapsed_ms: %v", jr.spec.marker, resObj["elapsed_ms"])
+			}
+			if jr.spec.marker == "CONC_SLOW_1" {
+				slowElapsed = elapsed
+			}
+			if jr.spec.marker == "CONC_FAST_0" {
+				fastElapsed = elapsed
+			}
+		}
+		if slowElapsed < 200 {
+			t.Errorf("expected CONC_SLOW_1 elapsed_ms >= 200, got %.2f", slowElapsed)
+		}
+		if fastElapsed >= slowElapsed {
+			t.Errorf("expected CONC_FAST_0 (%.2f ms) < CONC_SLOW_1 (%.2f ms) — results may have mixed!", fastElapsed, slowElapsed)
+		}
 	})
 }
 

@@ -34,6 +34,7 @@ var serveLogoJPG []byte
 const (
 	maxServeBodyBytes   = 1 << 20 // 1 MiB
 	maxServeOutputBytes = 1 << 20 // 1 MiB captured stdout/stderr per HTTP run
+	maxSummaryIPCBytes  = 64 * 1024
 	maxServeTimeout     = 60 * time.Second
 	maxServeSSEClients  = 32
 	sseSnapshotTTL      = 400 * time.Millisecond
@@ -65,14 +66,43 @@ type serveRunRequest struct {
 }
 
 type serveRunResponse struct {
-	Stdout      string       `json:"stdout"`
-	Stderr      string       `json:"stderr"`
-	ExitCode    int          `json:"exit_code"`
-	DurationMs  int64        `json:"duration_ms"`
-	Image       string       `json:"image"`
-	Truncated   bool         `json:"truncated,omitempty"`
-	CrashReport *CrashReport `json:"crash_report,omitempty"`
-	Error       string       `json:"error,omitempty"`
+	Stdout      string            `json:"stdout"`
+	Stderr      string            `json:"stderr"`
+	ExitCode    int               `json:"exit_code"`
+	DurationMs  int64             `json:"duration_ms"`
+	Image       string            `json:"image"`
+	Truncated   bool              `json:"truncated,omitempty"`
+	CrashReport *CrashReport      `json:"crash_report,omitempty"`
+	Resources   *ExecutionSummary `json:"resources"`
+	Error       string            `json:"error,omitempty"`
+}
+
+func decodeExecutionSummary(r io.Reader) *ExecutionSummary {
+	data, err := io.ReadAll(io.LimitReader(r, maxSummaryIPCBytes))
+	if err != nil {
+		return nil
+	}
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 {
+		return nil
+	}
+	var sum ExecutionSummary
+	if err := json.Unmarshal(data, &sum); err != nil {
+		return nil
+	}
+	return &sum
+}
+
+func envWithOverrides(base []string, dropKey string, extras ...string) []string {
+	prefix := dropKey + "="
+	out := make([]string, 0, len(base)+len(extras))
+	for _, entry := range base {
+		if strings.HasPrefix(entry, prefix) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, extras...)
 }
 
 type serveImageEntry struct {
@@ -654,7 +684,6 @@ func (s *siloServer) handleRun(w http.ResponseWriter, r *http.Request) {
 		return cmd.Process.Signal(syscall.SIGTERM)
 	}
 	cmd.WaitDelay = 3 * time.Second
-	cmd.Env = append(os.Environ(), "SILO_TEE_LOG=1")
 	if req.Stdin != "" {
 		cmd.Stdin = strings.NewReader(req.Stdin)
 	}
@@ -663,8 +692,43 @@ func (s *siloServer) handleRun(w http.ResponseWriter, r *http.Request) {
 	cmd.Stdout = stdoutBuf
 	cmd.Stderr = stderrBuf
 
+	// Dedicated per-request anonymous pipe (child fd 3) carries structured ExecutionSummary JSON
+	// from the supervisor directly to this HTTP handler without log parsing or cross-run mixing.
+	sumR, sumW, pipeErr := os.Pipe()
+	extraEnv := []string{"SILO_TEE_LOG=1"}
+	if pipeErr == nil {
+		cmd.ExtraFiles = []*os.File{sumW}
+		extraEnv = append(extraEnv, summaryIPCEnv+"=3")
+	}
+	cmd.Env = envWithOverrides(os.Environ(), summaryIPCEnv, extraEnv...)
+
 	start := time.Now()
-	runErr := cmd.Run()
+	var runErr error
+	var ipcSummary *ExecutionSummary
+	if err := cmd.Start(); err != nil {
+		if sumR != nil {
+			_ = sumR.Close()
+		}
+		if sumW != nil {
+			_ = sumW.Close()
+		}
+		runErr = err
+	} else {
+		if sumW != nil {
+			_ = sumW.Close()
+		}
+		var sumWG sync.WaitGroup
+		if sumR != nil {
+			sumWG.Add(1)
+			go func() {
+				defer sumWG.Done()
+				defer sumR.Close()
+				ipcSummary = decodeExecutionSummary(sumR)
+			}()
+		}
+		runErr = cmd.Wait()
+		sumWG.Wait()
+	}
 	dur := time.Since(start)
 
 	exitCode := 0
@@ -694,6 +758,7 @@ func (s *siloServer) handleRun(w http.ResponseWriter, r *http.Request) {
 		Image:       targetImg,
 		Truncated:   stdoutBuf.WasTruncated() || stderrBuf.WasTruncated(),
 		CrashReport: crashRep,
+		Resources:   ipcSummary,
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

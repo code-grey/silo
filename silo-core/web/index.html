@@ -1111,6 +1111,35 @@
     font-weight: 600;
     color: var(--muted);
   }
+  .run-resources {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(106px, 1fr));
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+  .run-resources[hidden] { display: none; }
+  .run-res-item {
+    border: 1px solid var(--line);
+    background: var(--bg-pre);
+    border-radius: 2px;
+    padding: 6px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .run-res-lbl {
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--dim);
+  }
+  .run-res-val {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-soft);
+  }
   .out-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 10px; }
   .out-tab {
     background: transparent; border: none; color: var(--muted); font-family: var(--sans);
@@ -1466,6 +1495,7 @@
           <div class="run-stats" id="runStats">
             <span>Ready to boot ephemeral rootless container</span>
           </div>
+          <div class="run-resources" id="runResources" hidden></div>
           <pre class="console" id="consoleOut">Ready. Press EXECUTE or Ctrl+Enter to boot an ephemeral container.</pre>
           <div style="margin-top:14px;font-size:11px;font-weight:700;color:var(--dim);letter-spacing:.08em;text-transform:uppercase">Recent Runs</div>
           <div id="runHistory" style="display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:130px;overflow:auto"></div>
@@ -3061,12 +3091,48 @@ $("img").addEventListener("change", () => {
   }
 });
 
+function fmtBytesOpt(b) {
+  if (b === null || b === undefined || !Number.isFinite(Number(b))) return "N/A";
+  return fmtBytes(Number(b));
+}
+function fmtUsecOpt(u) {
+  if (u === null || u === undefined || !Number.isFinite(Number(u))) return "N/A";
+  const v = Number(u);
+  return v < 1000 ? `${v} µs` : `${(v / 1000).toFixed(2)} ms`;
+}
+function fmtElapsedOpt(ms) {
+  if (ms === null || ms === undefined || !Number.isFinite(Number(ms))) return "N/A";
+  return `${Number(ms).toFixed(2)} ms`;
+}
+function fmtThrottleOpt(nr, usec) {
+  if ((nr === null || nr === undefined) && (usec === null || usec === undefined)) return "N/A";
+  const nrTxt = (nr === null || nr === undefined) ? "N/A" : `${Number(nr)}×`;
+  return `${nrTxt} (${fmtUsecOpt(usec)})`;
+}
+function renderRunResources(r) {
+  const el = $("runResources");
+  if (!el) return;
+  const cells = [
+    ["Peak Mem", fmtBytesOpt(r && r.memory_peak_bytes)],
+    ["Exec Time", fmtElapsedOpt(r && r.elapsed_ms)],
+    ["CPU Total", fmtUsecOpt(r && r.cpu_usage_usec)],
+    ["CPU User", fmtUsecOpt(r && r.cpu_user_usec)],
+    ["CPU Sys", fmtUsecOpt(r && r.cpu_system_usec)],
+    ["Throttled", fmtThrottleOpt(r && r.cpu_throttled_nr, r && r.cpu_throttled_usec)],
+  ];
+  el.innerHTML = cells.map(([lbl, val]) =>
+    `<div class="run-res-item"><span class="run-res-lbl">${esc(lbl)}</span><span class="run-res-val">${esc(val)}</span></div>`
+  ).join("");
+  el.hidden = false;
+}
+
 async function executeRun() {
   const btn = $("runBtn");
   btn.disabled = true;
   $("runMeta").textContent = "running...";
   $("runMeta").className = "badge cyan";
   $("runStats").innerHTML = `<span>Booting isolated <strong>${esc($("img").value)}</strong> container · mem ${esc($("mem").value)} · timeout ${esc($("timeout").value)}</span>`;
+  $("runResources").hidden = true;
   try {
     const res = await fetch("/api/run", {
       method: "POST",
@@ -3086,13 +3152,15 @@ async function executeRun() {
       $("runMeta").textContent = `HTTP ${res.status}`;
       $("runMeta").className = "badge fail";
       $("runStats").innerHTML = `<span style="color:var(--fail)">Execution rejected (${res.status})</span>`;
-      lastRunResult = { stdout: "", stderr: data.error || "request failed", crash_report: null };
+      $("runResources").hidden = true;
+      lastRunResult = { stdout: "", stderr: data.error || "request failed", crash_report: null, resources: null };
       activeOutTab = "stderr";
     } else {
       lastRunResult = data;
       $("runMeta").textContent = `exit ${data.exit_code} · ${data.duration_ms}ms`;
       $("runMeta").className = data.exit_code === 0 ? "badge lime" : "badge fail";
-      $("runStats").innerHTML = `<span>Image <strong>${esc(data.image)}</strong></span><span>·</span><span>Duration <strong>${data.duration_ms} ms</strong></span><span>·</span><span>Exit <strong style="color:${data.exit_code === 0 ? "var(--lime)" : "var(--fail)"}">${data.exit_code}</strong></span>${data.crash_report ? `<span>·</span><span style="color:var(--fail)">${esc(data.crash_report.failure_reason || "CRASH")}</span>` : ""}`;
+      $("runStats").innerHTML = `<span>Image <strong>${esc(data.image)}</strong></span><span>·</span><span>API Duration <strong>${data.duration_ms} ms</strong></span><span>·</span><span>Exit <strong style="color:${data.exit_code === 0 ? "var(--lime)" : "var(--fail)"}">${data.exit_code}</strong></span>${data.crash_report ? `<span>·</span><span style="color:var(--fail)">${esc(data.crash_report.failure_reason || "CRASH")}</span>` : ""}`;
+      renderRunResources(data.resources || null);
       activeOutTab = data.crash_report ? "crash" : (data.stdout ? "stdout" : "stderr");
       runHistory.unshift({ image: data.image, exit_code: data.exit_code, ms: data.duration_ms, ts: new Date().toISOString() });
       runHistory = runHistory.slice(0, 6);

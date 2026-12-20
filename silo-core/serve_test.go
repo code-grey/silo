@@ -156,6 +156,9 @@ func TestServeHardeningAndCache(t *testing.T) {
 	if wTrail.Code != http.StatusBadRequest {
 		t.Errorf("expected 400 for trailing JSON data, got %d", wTrail.Code)
 	}
+	if !strings.Contains(wTrail.Body.String(), `"resources":null`) {
+		t.Errorf("expected explicit null resources on rejected /api/run, got %s", wTrail.Body.String())
+	}
 
 	// Validation happens before acquiring s.sem (fill s.sem to prove invalid request still returns 400, not 429).
 	srv.sem <- struct{}{}
