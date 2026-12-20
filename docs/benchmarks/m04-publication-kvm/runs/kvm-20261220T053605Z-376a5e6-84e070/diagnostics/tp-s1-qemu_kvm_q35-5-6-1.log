@@ -1,0 +1,36 @@
+CLASS=boot_failure
+EXIT_CODE=0
+TIMED_OUT=False
+ARGV=["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-machine", "q35,accel=kvm", "-m", "64M", "-smp", "1", "-nodefaults", "-no-user-config", "-display", "none", "-chardev", "stdio,id=ser0,signal=off", "-serial", "chardev:ser0", "-no-reboot", "-kernel", "/home/codegrey/.cache/silo-kvm-bench/vmlinuz-virt", "-initrd", "/home/codegrey/.cache/silo-kvm-bench/bench-initrd-fast.cpio.gz", "-nic", "none", "-append", "console=ttyS0 loglevel=3 panic=-1 rdinit=/init"]
+---STDOUT---
+[    0.612971] Kernel panic - not syncing: System is deadlocked on memory
+[    0.616147] CPU: 0 UID: 0 PID: 2 Comm: kthreadd Not tainted 6.12.115-0-virt #1-Alpine
+[    0.616147] Hardware name: QEMU Standard PC (Q35 + ICH9, 2009), BIOS 1.17.0-17.fc45 06/10/2025
+[    0.616147] Call Trace:
+[    0.616147]  <TASK>
+[    0.616147]  dump_stack_lvl+0x5d/0x90
+[    0.616147]  panic+0x113/0x2d6
+[    0.616147]  out_of_memory.cold+0x2d/0x78
+[    0.616147]  __alloc_pages_slowpath.constprop.0+0xc50/0xdf0
+[    0.616147]  __alloc_pages_noprof+0x2da/0x2f0
+[    0.616147]  alloc_pages_bulk_noprof+0x2f3/0x560
+[    0.616147]  __vmalloc_node_range_noprof+0x271/0x860
+[    0.616147]  ? kernel_clone+0xb8/0x430
+[    0.616147]  copy_process+0xf6f/0x3fe0
+[    0.616147]  ? kernel_clone+0xb8/0x430
+[    0.616147]  ? update_load_avg+0x7e/0x7c0
+[    0.616147]  ? update_curr+0x1bf/0x230
+[    0.616147]  ? update_load_avg+0x7e/0x7c0
+[    0.616147]  ? __dequeue_entity+0x3eb/0x4a0
+[    0.616147]  kernel_clone+0xb8/0x430
+[    0.616147]  kernel_thread+0x6f/0xb0
+[    0.616147]  ? __pfx_kthread+0x10/0x10
+[    0.616147]  kthreadd+0x144/0x1a0
+[    0.616147]  ? __pfx_kthreadd+0x10/0x10
+[    0.616147]  ret_from_fork+0x2c/0x50
+[    0.616147]  ? __pfx_kthreadd+0x10/0x10
+[    0.616147]  ret_from_fork_asm+0x1a/0x30
+[    0.616147]  </TASK>
+[    0.616147] Kernel Offset: 0x0 from 0xffffffff81000000 (relocation range: 0xffffffff80000000-0xffffffffbfffffff)
+
+---STDERR---

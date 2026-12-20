@@ -1,0 +1,49 @@
+CLASS=comm_failure
+EXIT_CODE=0
+TIMED_OUT=False
+RELEASED=False
+ARGV=["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-machine", "microvm,accel=kvm,pit=off,pic=off,rtc=off", "-m", "64M", "-smp", "1", "-nodefaults", "-no-user-config", "-display", "none", "-chardev", "stdio,id=ser0,signal=off", "-serial", "chardev:ser0", "-no-reboot", "-kernel", "/home/codegrey/.cache/silo-kvm-bench/vmlinuz-virt", "-initrd", "/home/codegrey/.cache/silo-kvm-bench/bench-initrd-barrier.cpio.gz", "-nic", "none", "-append", "console=ttyS0 loglevel=3 panic=-1 rdinit=/init reboot=t"]
+---STDOUT---
+[    2.275088] Kernel panic - not syncing: System is deadlocked on memory
+[    2.278074] CPU: 0 UID: 0 PID: 1 Comm: swapper/0 Not tainted 6.12.115-0-virt #1-Alpine
+[    2.281626] Hardware name: Bochs Bochs, BIOS Bochs 01/01/2011
+[    2.284202] Call Trace:
+[    2.285337]  <TASK>
+[    2.286354]  dump_stack_lvl+0x5d/0x90
+[    2.288071]  panic+0x113/0x2d6
+[    2.289437]  out_of_memory.cold+0x2d/0x78
+[    2.291270]  __alloc_pages_slowpath.constprop.0+0xc50/0xdf0
+[    2.293792]  __alloc_pages_noprof+0x2da/0x2f0
+[    2.295771]  allocate_slab+0x37d/0x450
+[    2.297474]  ? radix_tree_node_alloc.constprop.0+0xa6/0xe0
+[    2.299995]  ___slab_alloc+0x5e5/0xc40
+[    2.301753]  ? get_page_from_freelist+0x2f8/0x14a0
+[    2.304091]  ? __kernfs_new_node+0x5b/0x210
+[    2.305998]  ? idr_alloc_u32+0xc6/0x110
+[    2.307696]  ? __kernfs_new_node+0x5b/0x210
+[    2.309662]  kmem_cache_alloc_noprof+0x26a/0x2f0
+[    2.311856]  __kernfs_new_node+0x5b/0x210
+[    2.313725]  ? idr_alloc_cyclic+0x5b/0xd0
+[    2.315559]  ? kernfs_link_sibling+0xea/0x130
+[    2.317555]  ? kernfs_activate+0x29/0xf0
+[    2.319361]  kernfs_new_node+0x51/0x90
+[    2.321090]  __kernfs_create_file+0x24/0xe0
+[    2.323006]  sysfs_add_file_mode_ns+0x6d/0x140
+[    2.325135]  internal_create_group+0x1ff/0x490
+[    2.327111]  internal_create_groups+0x3d/0xb0
+[    2.329151]  kobject_add_internal+0xd6/0x260
+[    2.331126]  kobject_add+0x96/0xd0
+[    2.332682]  add_sysfs_fw_map_entry.isra.0+0x3e/0x90
+[    2.334917]  firmware_memmap_init+0x55/0x90
+[    2.336627]  ? __pfx_firmware_memmap_init+0x10/0x10
+[    2.338465]  do_one_initcall+0x53/0x320
+[    2.339935]  kernel_init_freeable+0x2e1/0x390
+[    2.341587]  ? __pfx_kernel_init+0x10/0x10
+[    2.343128]  kernel_init+0x15/0x130
+[    2.344447]  ret_from_fork+0x2c/0x50
+[    2.345810]  ? __pfx_kernel_init+0x10/0x10
+[    2.347349]  ret_from_fork_asm+0x1a/0x30
+[    2.348849]  </TASK>
+[    2.349806] Kernel Offset: 0x30000000 from 0xffffffff81000000 (relocation range: 0xffffffff80000000-0xffffffffbfffffff)
+
+---STDERR---

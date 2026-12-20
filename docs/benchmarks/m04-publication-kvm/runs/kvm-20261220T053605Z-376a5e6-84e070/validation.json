@@ -1,0 +1,131 @@
+{
+  "overall": "FAIL",
+  "verdicts": {
+    "latency": "PASS",
+    "memory": "FAIL",
+    "throughput": "PASS",
+    "overall": "FAIL"
+  },
+  "checks": [
+    {
+      "check": "mandatory_evidence_files",
+      "category": "overall",
+      "status": "PASS",
+      "detail": "all present"
+    },
+    {
+      "check": "mandatory_metadata_fields",
+      "category": "overall",
+      "status": "PASS",
+      "detail": "all populated"
+    },
+    {
+      "check": "clean_committed_build",
+      "category": "overall",
+      "status": "PASS",
+      "detail": "harness_dirty=False, embedded_vcs_modified=False"
+    },
+    {
+      "check": "binary_hash_verified",
+      "category": "overall",
+      "status": "PASS",
+      "detail": "matches expected SHA-256"
+    },
+    {
+      "check": "alpine_identity_parity",
+      "category": "overall",
+      "status": "PASS",
+      "detail": "QEMU initramfs built directly from Silo's cached Alpine BusyBox & loader"
+    },
+    {
+      "check": "effective_limits_verified",
+      "category": "overall",
+      "status": "PASS",
+      "detail": "silo=True"
+    },
+    {
+      "check": "sessions_and_distinct_seeds",
+      "category": "overall",
+      "status": "PASS",
+      "detail": "sessions=3, seeds=[20261219, 20262228, 20263237]"
+    },
+    {
+      "check": "warmups_all_passed",
+      "category": "latency",
+      "status": "PASS",
+      "detail": "warmup_attempts=45, warmup_failures=0, sessions=['1', '2', '3']"
+    },
+    {
+      "check": "attempts_non_empty",
+      "category": "latency",
+      "status": "PASS",
+      "detail": "attempts=900"
+    },
+    {
+      "check": "attempts_unique_and_ordered",
+      "category": "latency",
+      "status": "PASS",
+      "detail": "dup_attempt_keys=0, dup_orders=0"
+    },
+    {
+      "check": "equal_principal_sample_counts",
+      "category": "latency",
+      "status": "PASS",
+      "detail": "counts_per_session_workload=[100], expected_runs=100"
+    },
+    {
+      "check": "all_sessions_present_in_attempts",
+      "category": "latency",
+      "status": "PASS",
+      "detail": "expected=['1', '2', '3'], found=['1', '2', '3']"
+    },
+    {
+      "check": "no_invalid_attempt_status",
+      "category": "latency",
+      "status": "PASS",
+      "detail": "invalid_statuses=0"
+    },
+    {
+      "check": "valid_finite_attempt_timings",
+      "category": "latency",
+      "status": "PASS",
+      "detail": "bad_timings=0"
+    },
+    {
+      "check": "schedule_correspondence",
+      "category": "latency",
+      "status": "PASS",
+      "detail": "1:1 match"
+    },
+    {
+      "check": "memory_non_empty_all_sessions",
+      "category": "memory",
+      "status": "PASS",
+      "detail": "memory_samples=270, sessions=['1', '2', '3'], schedule=1:1 match"
+    },
+    {
+      "check": "memory_overlap_integrity",
+      "category": "memory",
+      "status": "FAIL",
+      "detail": "memory_samples=270, invalid_overlap=9, bad_mem_vals=0"
+    },
+    {
+      "check": "throughput_non_empty_all_sessions",
+      "category": "throughput",
+      "status": "PASS",
+      "detail": "throughput_waves=270, jobs=1440, sessions=['1', '2', '3'], schedule=1:1 match"
+    },
+    {
+      "check": "throughput_math_and_timing",
+      "category": "throughput",
+      "status": "PASS",
+      "detail": "tp_math_errs=0, tp_job_timing_errs=0, dup_tp_jobs=0"
+    },
+    {
+      "check": "zero_leftovers_after_recovery",
+      "category": "overall",
+      "status": "PASS",
+      "detail": "after_recovery_leftovers=0, cleanup_errors=0"
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+CLASS=boot_failure
+EXIT_CODE=0
+TIMED_OUT=False
+ARGV=["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-machine", "q35,accel=kvm", "-m", "64M", "-smp", "1", "-nodefaults", "-no-user-config", "-display", "none", "-chardev", "stdio,id=ser0,signal=off", "-serial", "chardev:ser0", "-no-reboot", "-kernel", "/home/codegrey/.cache/silo-kvm-bench/vmlinuz-virt", "-initrd", "/home/codegrey/.cache/silo-kvm-bench/bench-initrd-fast.cpio.gz", "-nic", "none", "-append", "console=ttyS0 loglevel=3 panic=-1 rdinit=/init"]
+---STDOUT---
+[    0.705375] Kernel panic - not syncing: System is deadlocked on memory
+[    0.711022] CPU: 0 UID: 0 PID: 1 Comm: swapper/0 Not tainted 6.12.115-0-virt #1-Alpine
+[    0.717167] Hardware name: QEMU Standard PC (Q35 + ICH9, 2009), BIOS 1.17.0-17.fc45 06/10/2025
+[    0.723007] Call Trace:
+[    0.724436]  <TASK>
+[    0.725753]  dump_stack_lvl+0x5d/0x90
+[    0.727786]  panic+0x113/0x2d6
+[    0.729431]  out_of_memory.cold+0x2d/0x78
+[    0.731643]  __alloc_pages_slowpath.constprop.0+0xc50/0xdf0
+[    0.734673]  __alloc_pages_noprof+0x2da/0x2f0
+[    0.737059]  allocate_slab+0x42a/0x450
+[    0.739167]  ___slab_alloc+0x5e5/0xc40
+[    0.741175]  ? ttwu_do_activate+0x80/0x250
+[    0.743344]  ? try_to_wake_up+0x2fe/0x700
+[    0.745504]  ? alloc_bulk+0x1dd/0x2a0
+[    0.747658]  ? kick_pool+0x57/0x150
+[    0.749749]  ? __queue_work.part.0+0xe2/0x3a0
+[    0.752474]  __kmalloc_node_noprof+0x37a/0x400
+[    0.755135]  ? alloc_bulk+0x1dd/0x2a0
+[    0.756905]  ? alloc_bulk+0x1dd/0x2a0
+[    0.758627]  alloc_bulk+0x1dd/0x2a0
+[    0.760252]  bpf_mem_alloc_init+0x13f/0x2b0
+[    0.762239]  bpf_global_ma_init+0x23/0x60
+[    0.764288]  ? __pfx_bpf_global_ma_init+0x10/0x10
+[    0.766954]  do_one_initcall+0x53/0x320
+[    0.768761]  kernel_init_freeable+0x2e1/0x390
+[    0.770816]  ? __pfx_kernel_init+0x10/0x10
+[    0.772755]  kernel_init+0x15/0x130
+[    0.774454]  ret_from_fork+0x2c/0x50
+[    0.776237]  ? __pfx_kernel_init+0x10/0x10
+[    0.778254]  ret_from_fork_asm+0x1a/0x30
+[    0.780139]  </TASK>
+[    0.781344] Kernel Offset: 0x37000000 from 0xffffffff81000000 (relocation range: 0xffffffff80000000-0xffffffffbfffffff)
+
+---STDERR---

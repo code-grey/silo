@@ -1,0 +1,40 @@
+CLASS=comm_failure
+EXIT_CODE=0
+TIMED_OUT=False
+RELEASED=False
+ARGV=["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-machine", "q35,accel=kvm", "-m", "64M", "-smp", "1", "-nodefaults", "-no-user-config", "-display", "none", "-chardev", "stdio,id=ser0,signal=off", "-serial", "chardev:ser0", "-no-reboot", "-kernel", "/home/codegrey/.cache/silo-kvm-bench/vmlinuz-virt", "-initrd", "/home/codegrey/.cache/silo-kvm-bench/bench-initrd-barrier.cpio.gz", "-nic", "none", "-append", "console=ttyS0 loglevel=3 panic=-1 rdinit=/init"]
+---STDOUT---
+[    1.358400] Kernel panic - not syncing: System is deadlocked on memory
+[    1.362723] CPU: 0 UID: 0 PID: 1 Comm: swapper/0 Not tainted 6.12.115-0-virt #1-Alpine
+[    1.367549] Hardware name: QEMU Standard PC (Q35 + ICH9, 2009), BIOS 1.17.0-17.fc45 06/10/2025
+[    1.373013] Call Trace:
+[    1.374386]  <TASK>
+[    1.375571]  dump_stack_lvl+0x5d/0x90
+[    1.377965]  panic+0x113/0x2d6
+[    1.380123]  out_of_memory.cold+0x2d/0x78
+[    1.382692]  __alloc_pages_slowpath.constprop.0+0xc50/0xdf0
+[    1.386064]  __alloc_pages_noprof+0x2da/0x2f0
+[    1.389020]  allocate_slab+0x37d/0x450
+[    1.391593]  ? kmem_cache_alloc_lru_noprof+0x101/0x300
+[    1.394466]  ___slab_alloc+0x5e5/0xc40
+[    1.396587]  ? __d_alloc+0x118/0x230
+[    1.398825]  ? alloc_inode+0x9e/0xd0
+[    1.400961]  ? __d_add+0xf6/0x1c0
+[    1.402864]  ? alloc_inode+0x9e/0xd0
+[    1.404913]  kmem_cache_alloc_lru_noprof+0x274/0x300
+[    1.407676]  alloc_inode+0x9e/0xd0
+[    1.409864]  new_inode+0xa/0x30
+[    1.411660]  __debugfs_create_file+0x81/0x1d0
+[    1.414223]  ? __pfx_depot_debugfs_init+0x10/0x10
+[    1.416858]  depot_debugfs_init+0x38/0x50
+[    1.419176]  do_one_initcall+0x53/0x320
+[    1.421364]  kernel_init_freeable+0x2e1/0x390
+[    1.423787]  ? __pfx_kernel_init+0x10/0x10
+[    1.426172]  kernel_init+0x15/0x130
+[    1.428154]  ret_from_fork+0x2c/0x50
+[    1.430267]  ? __pfx_kernel_init+0x10/0x10
+[    1.432504]  ret_from_fork_asm+0x1a/0x30
+[    1.434772]  </TASK>
+[    1.436166] Kernel Offset: 0x22000000 from 0xffffffff81000000 (relocation range: 0xffffffff80000000-0xffffffffbfffffff)
+
+---STDERR---

@@ -1,0 +1,41 @@
+CLASS=boot_failure
+EXIT_CODE=0
+TIMED_OUT=False
+COMM_ERROR=None
+BOOT_TO_READY_MS=None
+FULL_EXIT_MS=841.971
+ARGV=["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-machine", "q35,accel=kvm", "-m", "64M", "-smp", "1", "-nodefaults", "-no-user-config", "-display", "none", "-chardev", "stdio,id=ser0,signal=off", "-serial", "chardev:ser0", "-no-reboot", "-kernel", "/home/codegrey/.cache/silo-kvm-bench/vmlinuz-virt", "-initrd", "/home/codegrey/.cache/silo-kvm-bench/bench-initrd-fast.cpio.gz", "-nic", "none", "-append", "console=ttyS0 loglevel=3 panic=-1 rdinit=/init"]
+---STDOUT---
+[    0.402078] Kernel panic - not syncing: System is deadlocked on memory
+[    0.405686] CPU: 0 UID: 0 PID: 2 Comm: kthreadd Not tainted 6.12.115-0-virt #1-Alpine
+[    0.409932] Hardware name: QEMU Standard PC (Q35 + ICH9, 2009), BIOS 1.17.0-17.fc45 06/10/2025
+[    0.414625] Call Trace:
+[    0.415981]  <TASK>
+[    0.417154]  dump_stack_lvl+0x5d/0x90
+[    0.419168]  panic+0x113/0x2d6
+[    0.420887]  out_of_memory.cold+0x2d/0x78
+[    0.423088]  __alloc_pages_slowpath.constprop.0+0xc50/0xdf0
+[    0.426125]  __alloc_pages_noprof+0x2da/0x2f0
+[    0.428227]  allocate_slab+0x37d/0x450
+[    0.430008]  ___slab_alloc+0x5e5/0xc40
+[    0.431824]  ? idr_get_free+0x245/0x2f0
+[    0.433628]  ? copy_process+0x271/0x3fe0
+[    0.435479]  kmem_cache_alloc_node_noprof+0x27a/0x300
+[    0.437837]  ? copy_process+0x271/0x3fe0
+[    0.439685]  copy_process+0x271/0x3fe0
+[    0.441482]  ? update_load_avg+0x7e/0x7c0
+[    0.443374]  ? update_curr+0x1bf/0x230
+[    0.445136]  ? update_load_avg+0x7e/0x7c0
+[    0.447028]  ? __dequeue_entity+0x3eb/0x4a0
+[    0.449023]  kernel_clone+0xb8/0x430
+[    0.450716]  kernel_thread+0x6f/0xb0
+[    0.452438]  ? __pfx_kthread+0x10/0x10
+[    0.454198]  kthreadd+0x144/0x1a0
+[    0.455765]  ? __pfx_kthreadd+0x10/0x10
+[    0.457569]  ret_from_fork+0x2c/0x50
+[    0.459247]  ? __pfx_kthreadd+0x10/0x10
+[    0.461080]  ret_from_fork_asm+0x1a/0x30
+[    0.462928]  </TASK>
+[    0.464048] Kernel Offset: 0x8000000 from 0xffffffff81000000 (relocation range: 0xffffffff80000000-0xffffffffbfffffff)
+
+---STDERR---
