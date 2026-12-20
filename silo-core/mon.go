@@ -70,11 +70,8 @@ type monModel struct {
 	hostPrevCPU         cpuSample
 	hostCPUPct          float64
 	hostCPUHist         []float64
-	hostMemHist         []float64
-	hostMemCur          int64
-	hostMemAnon         int64
-	hostMemFile         int64
-	hostMemKernel       int64
+	ctrMemHist          []float64 // MB used by all containers together
+	sessionCache        int64     // file cache held by the user's cgroup slice
 	selectedIdx         int
 	selectedPID         int // selection follows this PID, not the row number
 	seenCrashes         map[string]bool
@@ -213,13 +210,8 @@ func (m *monModel) refreshTelemetry() {
 
 	// Sample delegated host slice telemetry so matrix charts stay alive even when idle.
 	hostCgroup := m.host.Cgroup
-	if cur, err := readTrimmedFile(filepath.Join(hostCgroup, "memory.current")); err == nil {
-		m.hostMemCur, _ = strconv.ParseInt(cur, 10, 64)
-	}
 	hMemStat := readKeyValueFile(filepath.Join(hostCgroup, "memory.stat"))
-	m.hostMemAnon, _ = strconv.ParseInt(hMemStat["anon"], 10, 64)
-	m.hostMemFile, _ = strconv.ParseInt(hMemStat["file"], 10, 64)
-	m.hostMemKernel, _ = strconv.ParseInt(hMemStat["kernel"], 10, 64)
+	m.sessionCache, _ = strconv.ParseInt(hMemStat["file"], 10, 64)
 
 	hCPUStat := readKeyValueFile(filepath.Join(hostCgroup, "cpu.stat"))
 	hUsage, _ := strconv.ParseInt(hCPUStat["usage_usec"], 10, 64)
@@ -232,7 +224,7 @@ func (m *monModel) refreshTelemetry() {
 		}
 	}
 	m.hostPrevCPU = cpuSample{usageUsec: hUsage, at: now}
-	m.hostMemHist = appendRing(m.hostMemHist, float64(m.hostMemCur)/(1024*1024), maxHistoryPts)
+	m.ctrMemHist = appendRing(m.ctrMemHist, float64(m.containerMemory())/(1024*1024), maxHistoryPts)
 
 	// Sample per-container telemetry and history rings.
 	activePIDs := make(map[int]bool, len(m.containers))

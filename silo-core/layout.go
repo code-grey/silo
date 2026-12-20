@@ -226,7 +226,7 @@ func (m *monModel) widgetLines(tab, width, rows int) []string {
 
 	case focusResources:
 		cpu, mem, hist := m.hostCPUPct/100, 0.0, m.hostCPUHist
-		label := "host slice " + formatBytes(m.hostMemCur)
+		label := "containers " + formatBytes(m.containerMemory())
 		if selected {
 			c := m.containers[m.selectedIdx]
 			scale := 100.0

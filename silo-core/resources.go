@@ -10,11 +10,11 @@ import (
 // resourceLines explains the selected container's usage (or the host slice when idle).
 func (m *monModel) resourceLines(width, height int) []string {
 	chartW := maxInt(14, minInt(80, (width-6)/2-axisWidth))
-	chartH := maxInt(2, minInt(12, height-16)) // 14 other lines plus the border
+	chartH := maxInt(2, minInt(12, height-17)) // 15 other lines plus the border
 	mixW := maxInt(12, minInt(40, width-24))
 
 	if m.selectedIdx >= len(m.containers) {
-		return m.idleResourceLines(chartW, chartH, mixW)
+		return m.idleResourceLines(chartW, chartH)
 	}
 	c := m.containers[m.selectedIdx]
 
@@ -42,6 +42,7 @@ func (m *monModel) resourceLines(width, height int) []string {
 		colored("39", fmt.Sprintf("RESOURCES :: PID %d (%s)", c.State.PID, c.State.Image)),
 		bar("MEMORY", memRatio),
 		colored("244", fmt.Sprintf("  %s used of %s allowed, peak %s", formatBytes(c.MemCurrent), formatBytes(c.MemMax), formatBytes(c.MemPeak))),
+		m.cacheLine(),
 		bar("CPU", m.cpuPercent[c.State.PID]/cpuScale),
 		colored("244", "  "+cpuNote),
 		bar("PROCESSES", pidsRatio),
@@ -57,23 +58,36 @@ func (m *monModel) resourceLines(width, height int) []string {
 	return append(lines, memoryMix(seg, c.MemAnon, c.MemFile, c.MemKernel, "free")...)
 }
 
-// idleResourceLines covers the user's whole cgroup slice while no container is running.
-func (m *monModel) idleResourceLines(chartW, chartH, mixW int) []string {
-	ramScale := math.Max(128, float64(m.hostMemCur)/(1024*1024)*1.5)
+// containerMemory is the memory in use by all running containers.
+func (m *monModel) containerMemory() (total int64) {
+	for _, c := range m.containers {
+		total += c.MemCurrent
+	}
+	return total
+}
+
+// cacheLine reports the file cache Linux keeps for the whole user session.
+func (m *monModel) cacheLine() string {
+	return colored("244", fmt.Sprintf("Session cache %s (reusable: Linux frees it when needed)", formatBytes(m.sessionCache)))
+}
+
+// idleResourceLines is shown while no container is running.
+func (m *monModel) idleResourceLines(chartW, chartH int) []string {
+	peak := 0.0
+	for _, v := range m.ctrMemHist {
+		peak = math.Max(peak, v)
+	}
+	ramScale := math.Max(128, peak*1.5)
 	lines := []string{
-		colored("39", "NO CONTAINERS RUNNING :: showing this computer"),
-		colored("244", "Totals for everything your user account is running."),
-		fmt.Sprintf("MEMORY    %s in use", formatBytes(m.hostMemCur)),
-		fmt.Sprintf("CPU       %.1f%% of one core", m.hostCPUPct),
+		colored("39", "NO CONTAINERS RUNNING"),
+		fmt.Sprintf("CONTAINER MEMORY  %s", formatBytes(m.containerMemory())),
+		m.cacheLine(),
+		fmt.Sprintf("CPU       %.1f%% of one core (your whole session)", m.hostCPUPct),
 		"",
 	}
-	lines = append(lines, chartBlock(chartW,
+	return append(lines, chartBlock(chartW,
 		chart{"CPU % of 1 core", renderBrailleChart(m.hostCPUHist, chartW, chartH, 100, "42"), 100, "%"},
-		chart{"Memory in MB", renderBrailleChart(m.hostMemHist, chartW, chartH, ramScale, "45"), ramScale, "M"})...)
-
-	// No limit applies to the slice, so the bar shows composition only.
-	seg, _ := renderSegmentedMemBar(m.hostMemAnon, m.hostMemFile, m.hostMemKernel, 0, mixW)
-	return append(lines, memoryMix(seg, m.hostMemAnon, m.hostMemFile, m.hostMemKernel, "")...)
+		chart{"Container MB", renderBrailleChart(m.ctrMemHist, chartW, chartH, ramScale, "45"), ramScale, "M"})...)
 }
 
 const axisWidth = 6 // five label columns and the axis line
