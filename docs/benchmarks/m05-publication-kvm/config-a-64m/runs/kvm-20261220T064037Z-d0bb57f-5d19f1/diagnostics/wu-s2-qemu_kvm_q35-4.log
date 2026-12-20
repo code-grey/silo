@@ -1,0 +1,50 @@
+CLASS=guest_memory_panic
+EXIT_CODE=0
+TIMED_OUT=False
+SECONDARY_ERROR=None
+BOOT_TO_READY_MS=None
+FULL_EXIT_MS=860.773
+GUEST_MEM_MIB=64
+ARGV=["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-machine", "q35,accel=kvm", "-m", "64M", "-smp", "1", "-nodefaults", "-no-user-config", "-display", "none", "-chardev", "stdio,id=ser0,signal=off", "-serial", "chardev:ser0", "-no-reboot", "-kernel", "/home/codegrey/.cache/silo-kvm-bench/vmlinuz-virt", "-initrd", "/home/codegrey/.cache/silo-kvm-bench/bench-initrd-fast.cpio.gz", "-nic", "none", "-append", "console=ttyS0 loglevel=3 panic=-1 rdinit=/init"]
+---STDOUT---
+[    0.404799] Kernel panic - not syncing: System is deadlocked on memory
+[    0.407853] CPU: 0 UID: 0 PID: 1 Comm: swapper/0 Not tainted 6.12.115-0-virt #1-Alpine
+[    0.411568] Hardware name: QEMU Standard PC (Q35 + ICH9, 2009), BIOS 1.17.0-17.fc45 06/10/2025
+[    0.415553] Call Trace:
+[    0.416722]  <TASK>
+[    0.417734]  dump_stack_lvl+0x5d/0x90
+[    0.419492]  panic+0x113/0x2d6
+[    0.420947]  out_of_memory.cold+0x2d/0x78
+[    0.422815]  __alloc_pages_slowpath.constprop.0+0xc50/0xdf0
+[    0.425409]  __alloc_pages_noprof+0x2da/0x2f0
+[    0.427442]  allocate_slab+0x37d/0x450
+[    0.429213]  ___slab_alloc+0x5e5/0xc40
+[    0.430999]  ? idr_alloc_u32+0xc6/0x110
+[    0.432792]  ? __kernfs_new_node+0x5b/0x210
+[    0.434746]  ? idr_alloc_u32+0xc6/0x110
+[    0.436546]  ? __kernfs_new_node+0x5b/0x210
+[    0.438502]  kmem_cache_alloc_noprof+0x26a/0x2f0
+[    0.440684]  __kernfs_new_node+0x5b/0x210
+[    0.442558]  ? kernfs_add_one+0x144/0x150
+[    0.444438]  ? kernfs_link_sibling+0xea/0x130
+[    0.446469]  ? kernfs_activate+0x29/0xf0
+[    0.448307]  kernfs_new_node+0x51/0x90
+[    0.450151]  __kernfs_create_file+0x24/0xe0
+[    0.452117]  sysfs_add_file_mode_ns+0x6d/0x140
+[    0.454214]  internal_create_group+0x1ff/0x490
+[    0.456292]  sysfs_slab_add+0x129/0x200
+[    0.458088]  do_kmem_cache_create+0x2a6/0x410
+[    0.460168]  __kmem_cache_create_args+0x185/0x3f0
+[    0.462359]  fscrypt_init+0xa0/0x160
+[    0.464043]  ? __pfx_fscrypt_init+0x10/0x10
+[    0.465996]  do_one_initcall+0x53/0x320
+[    0.467787]  kernel_init_freeable+0x2e1/0x390
+[    0.469863]  ? __pfx_kernel_init+0x10/0x10
+[    0.471785]  kernel_init+0x15/0x130
+[    0.473429]  ret_from_fork+0x2c/0x50
+[    0.475143]  ? __pfx_kernel_init+0x10/0x10
+[    0.477066]  ret_from_fork_asm+0x1a/0x30
+[    0.478907]  </TASK>
+[    0.480037] Kernel Offset: 0x14000000 from 0xffffffff81000000 (relocation range: 0xffffffff80000000-0xffffffffbfffffff)
+
+---STDERR---

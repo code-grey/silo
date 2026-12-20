@@ -1,0 +1,47 @@
+CLASS=guest_memory_panic
+EXIT_CODE=0
+TIMED_OUT=False
+SECONDARY_ERROR=barrier_release_error:[Errno 32] Broken pipe
+RELEASE_CALL_OK=False
+RELEASED=False
+TS_ORDER_OK=False
+GUEST_MEM_MIB=64
+ARGV=["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-machine", "q35,accel=kvm", "-m", "64M", "-smp", "1", "-nodefaults", "-no-user-config", "-display", "none", "-chardev", "stdio,id=ser0,signal=off", "-serial", "chardev:ser0", "-no-reboot", "-kernel", "/home/codegrey/.cache/silo-kvm-bench/vmlinuz-virt", "-initrd", "/home/codegrey/.cache/silo-kvm-bench/bench-initrd-barrier.cpio.gz", "-nic", "none", "-append", "console=ttyS0 loglevel=3 panic=-1 rdinit=/init"]
+---STDOUT---
+[    0.639114] Kernel panic - not syncing: System is deadlocked on memory
+[    0.642691] CPU: 0 UID: 0 PID: 1 Comm: swapper/0 Not tainted 6.12.115-0-virt #1-Alpine
+[    0.646792] Hardware name: QEMU Standard PC (Q35 + ICH9, 2009), BIOS 1.17.0-17.fc45 06/10/2025
+[    0.651323] Call Trace:
+[    0.652683]  <TASK>
+[    0.653858]  dump_stack_lvl+0x5d/0x90
+[    0.655836]  panic+0x113/0x2d6
+[    0.657294]  out_of_memory.cold+0x2d/0x78
+[    0.659445]  __alloc_pages_slowpath.constprop.0+0xc50/0xdf0
+[    0.662484]  __alloc_pages_noprof+0x2da/0x2f0
+[    0.664867]  allocate_slab+0x37d/0x450
+[    0.666951]  ___slab_alloc+0x5e5/0xc40
+[    0.669065]  ? idr_alloc_u32+0xc6/0x110
+[    0.671177]  ? __kernfs_new_node+0x5b/0x210
+[    0.673482]  ? __kmalloc_node_track_caller_noprof+0x182/0x400
+[    0.676696]  ? __kernfs_new_node+0x5b/0x210
+[    0.678988]  kmem_cache_alloc_noprof+0x26a/0x2f0
+[    0.681516]  __kernfs_new_node+0x5b/0x210
+[    0.683714]  kernfs_new_node+0x51/0x90
+[    0.685805]  kernfs_create_dir_ns+0x26/0xa0
+[    0.688100]  sysfs_create_dir_ns+0x87/0x100
+[    0.690390]  kobject_add_internal+0xba/0x260
+[    0.692727]  kobject_add+0x96/0xd0
+[    0.694609]  add_sysfs_fw_map_entry.isra.0+0x3e/0x90
+[    0.697360]  firmware_memmap_init+0x55/0x90
+[    0.699652]  ? __pfx_firmware_memmap_init+0x10/0x10
+[    0.702315]  do_one_initcall+0x53/0x320
+[    0.704426]  kernel_init_freeable+0x2e1/0x390
+[    0.706841]  ? __pfx_kernel_init+0x10/0x10
+[    0.709091]  kernel_init+0x15/0x130
+[    0.711002]  ret_from_fork+0x2c/0x50
+[    0.712966]  ? __pfx_kernel_init+0x10/0x10
+[    0.715249]  ret_from_fork_asm+0x1a/0x30
+[    0.717227]  </TASK>
+[    0.718384] Kernel Offset: 0x11000000 from 0xffffffff81000000 (relocation range: 0xffffffff80000000-0xffffffffbfffffff)
+
+---STDERR---

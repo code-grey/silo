@@ -1,0 +1,13 @@
+scope,session,phase_group,workload,metric,attempts,valid_ok,failures,timeouts,excluded,failure_rate_pct,timeout_rate_pct,min_ms,mean_ms,p50_ms,p95_ms,p99_ms,max_ms,stddev_ms
+session,1,cached_exec,qemu_kvm_microvm,boot_to_ready,100,100,0,0,0,0.0,0.0,1994.043,2005.999,2004.4,2016.179,null,2078.569,9.732
+session,1,cached_exec,qemu_kvm_microvm,full_exit,100,100,0,0,0,0.0,0.0,2023.826,2037.308,2035.98,2049.035,null,2107.722,9.907
+session,1,cached_exec,qemu_kvm_q35,boot_to_ready,100,100,0,0,0,0.0,0.0,1065.697,1079.52,1076.196,1087.651,null,1170.3,15.81
+session,1,cached_exec,qemu_kvm_q35,full_exit,100,100,0,0,0,0.0,0.0,1090.743,1111.405,1108.766,1121.193,null,1204.619,16.48
+session,1,cached_exec,silo_alpine,boot_to_ready,100,100,0,0,0,0.0,0.0,11.547,13.694,13.064,16.904,null,19.212,1.671
+session,1,cached_exec,silo_alpine,full_exit,100,100,0,0,0,0.0,0.0,16.095,18.634,17.984,21.693,null,26.88,1.832
+aggregate,all,cached_exec,qemu_kvm_microvm,boot_to_ready,100,100,0,0,0,0.0,0.0,1994.043,2005.999,2004.4,2016.179,null,2078.569,9.732
+aggregate,all,cached_exec,qemu_kvm_microvm,full_exit,100,100,0,0,0,0.0,0.0,2023.826,2037.308,2035.98,2049.035,null,2107.722,9.907
+aggregate,all,cached_exec,qemu_kvm_q35,boot_to_ready,100,100,0,0,0,0.0,0.0,1065.697,1079.52,1076.196,1087.651,null,1170.3,15.81
+aggregate,all,cached_exec,qemu_kvm_q35,full_exit,100,100,0,0,0,0.0,0.0,1090.743,1111.405,1108.766,1121.193,null,1204.619,16.48
+aggregate,all,cached_exec,silo_alpine,boot_to_ready,100,100,0,0,0,0.0,0.0,11.547,13.694,13.064,16.904,null,19.212,1.671
+aggregate,all,cached_exec,silo_alpine,full_exit,100,100,0,0,0,0.0,0.0,16.095,18.634,17.984,21.693,null,26.88,1.832

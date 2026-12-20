@@ -1,0 +1,32 @@
+{
+  "schema": "m05-state-v1",
+  "primary_stability_candidate": "config-c-128m",
+  "binary_sha256": "38059460184bd4e688993b9ab224f246e635c6925ab1dd8d106803d667dbd92a",
+  "git_revision": "d0bb57f60ec1d65c0e2e2841eb094f0edb2a0ccd",
+  "configs": {
+    "config-a-64m": {
+      "started_utc": "2026-12-20T06:40:37Z",
+      "status": "completed",
+      "exit_code": 1,
+      "note": "FAIL (preserved)",
+      "finished_utc": "2026-12-20T06:52:08Z",
+      "run_dir": "/home/codegrey/work/silo/docs/benchmarks/m05-publication-kvm/config-a-64m/runs/kvm-20261220T064037Z-d0bb57f-5d19f1"
+    },
+    "config-b-96m": {
+      "started_utc": "2026-12-20T06:52:08Z",
+      "status": "completed",
+      "exit_code": 0,
+      "note": "PASS",
+      "finished_utc": "2026-12-20T07:26:25Z",
+      "run_dir": "/home/codegrey/work/silo/docs/benchmarks/m05-publication-kvm/config-b-96m/runs/kvm-20261220T065208Z-d0bb57f-77e448"
+    },
+    "config-c-128m": {
+      "started_utc": "2026-12-20T07:26:25Z",
+      "status": "completed",
+      "exit_code": 0,
+      "note": "PASS",
+      "finished_utc": "2026-12-20T08:00:40Z",
+      "run_dir": "/home/codegrey/work/silo/docs/benchmarks/m05-publication-kvm/config-c-128m/runs/kvm-20261220T072625Z-d0bb57f-e43783"
+    }
+  }
+}

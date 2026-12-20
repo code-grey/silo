@@ -1,0 +1,186 @@
+{
+  "overall": "FAIL",
+  "data_integrity": "FAIL",
+  "execution_reliability": "FAIL",
+  "verdicts": {
+    "latency": "FAIL",
+    "memory": "FAIL",
+    "throughput": "FAIL",
+    "data_integrity": "FAIL",
+    "execution_reliability": "FAIL",
+    "overall": "FAIL"
+  },
+  "failure_summary": {
+    "attempt_failures": 0,
+    "attempt_timeouts": 0,
+    "invalid_memory_waves": 8,
+    "throughput_job_failures": 5,
+    "throughput_job_timeouts": 0,
+    "categories": {
+      "guest_memory_panic": 13
+    }
+  },
+  "checks": [
+    {
+      "check": "mandatory_evidence_files",
+      "category": "overall",
+      "kind": "integrity",
+      "status": "PASS",
+      "detail": "all present"
+    },
+    {
+      "check": "mandatory_metadata_fields",
+      "category": "overall",
+      "kind": "integrity",
+      "status": "PASS",
+      "detail": "all populated"
+    },
+    {
+      "check": "clean_committed_build",
+      "category": "overall",
+      "kind": "integrity",
+      "status": "PASS",
+      "detail": "harness_dirty=False, embedded_vcs_modified=False"
+    },
+    {
+      "check": "binary_hash_verified",
+      "category": "overall",
+      "kind": "integrity",
+      "status": "PASS",
+      "detail": "matches expected SHA-256"
+    },
+    {
+      "check": "alpine_identity_parity",
+      "category": "overall",
+      "kind": "integrity",
+      "status": "PASS",
+      "detail": "QEMU initramfs built directly from Silo's cached Alpine BusyBox & loader"
+    },
+    {
+      "check": "effective_limits_verified",
+      "category": "overall",
+      "kind": "integrity",
+      "status": "PASS",
+      "detail": "silo=True"
+    },
+    {
+      "check": "sessions_and_distinct_seeds",
+      "category": "overall",
+      "kind": "integrity",
+      "status": "PASS",
+      "detail": "sessions=3, seeds=[20261219, 20262228, 20263237]"
+    },
+    {
+      "check": "warmups_all_passed",
+      "category": "latency",
+      "kind": "reliability",
+      "status": "FAIL",
+      "detail": "warmup_attempts=24, warmup_failures=1, sessions=['1', '2']"
+    },
+    {
+      "check": "attempts_non_empty",
+      "category": "latency",
+      "kind": "integrity",
+      "status": "PASS",
+      "detail": "attempts=300"
+    },
+    {
+      "check": "attempts_unique_and_ordered",
+      "category": "latency",
+      "kind": "integrity",
+      "status": "PASS",
+      "detail": "dup_attempt_keys=0, dup_orders=0"
+    },
+    {
+      "check": "equal_principal_sample_counts",
+      "category": "latency",
+      "kind": "integrity",
+      "status": "PASS",
+      "detail": "counts_per_session_workload=[100], expected_runs=100"
+    },
+    {
+      "check": "all_sessions_present_in_attempts",
+      "category": "latency",
+      "kind": "integrity",
+      "status": "FAIL",
+      "detail": "expected=['1', '2', '3'], found=['1']"
+    },
+    {
+      "check": "no_invalid_attempt_status",
+      "category": "latency",
+      "kind": "integrity",
+      "status": "PASS",
+      "detail": "invalid_statuses=0"
+    },
+    {
+      "check": "valid_finite_attempt_timings",
+      "category": "latency",
+      "kind": "integrity",
+      "status": "PASS",
+      "detail": "bad_timings=0"
+    },
+    {
+      "check": "attempt_zero_failures",
+      "category": "latency",
+      "kind": "reliability",
+      "status": "PASS",
+      "detail": "failures=0, timeouts=0"
+    },
+    {
+      "check": "schedule_correspondence",
+      "category": "latency",
+      "kind": "integrity",
+      "status": "FAIL",
+      "detail": "missing=['session-2.json', 'session-3.json'], mismatch=[]"
+    },
+    {
+      "check": "memory_non_empty_all_sessions",
+      "category": "memory",
+      "kind": "integrity",
+      "status": "FAIL",
+      "detail": "memory_samples=90, sessions=['1'], schedule=missing=['session-2.json', 'session-3.json'], mismatch=[]"
+    },
+    {
+      "check": "memory_null_value_integrity",
+      "category": "memory",
+      "kind": "integrity",
+      "status": "PASS",
+      "detail": "memory_samples=90, bad_mem_vals=0"
+    },
+    {
+      "check": "memory_overlap_integrity",
+      "category": "memory",
+      "kind": "reliability",
+      "status": "FAIL",
+      "detail": "memory_samples=90, invalid_overlap=8, bad_mem_vals=0"
+    },
+    {
+      "check": "throughput_non_empty_all_sessions",
+      "category": "throughput",
+      "kind": "integrity",
+      "status": "FAIL",
+      "detail": "throughput_waves=90, jobs=480, sessions=['1'], schedule=missing=['session-2.json', 'session-3.json'], mismatch=[]"
+    },
+    {
+      "check": "throughput_math_and_timing",
+      "category": "throughput",
+      "kind": "integrity",
+      "status": "PASS",
+      "detail": "tp_math_errs=0, tp_job_timing_errs=0, dup_tp_jobs=0"
+    },
+    {
+      "check": "throughput_zero_failures",
+      "category": "throughput",
+      "kind": "reliability",
+      "status": "FAIL",
+      "detail": "job_failures=5, job_timeouts=0"
+    },
+    {
+      "check": "zero_leftovers_after_recovery",
+      "category": "overall",
+      "kind": "reliability",
+      "status": "PASS",
+      "detail": "after_recovery_leftovers=0, cleanup_errors=0"
+    }
+  ]
+}

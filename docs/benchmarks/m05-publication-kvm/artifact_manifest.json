@@ -1,0 +1,14 @@
+{
+  "created_utc": "2026-12-20T06:40:37Z",
+  "cache_dir": "/home/codegrey/.cache/silo-kvm-bench",
+  "kernel_path": "/home/codegrey/.cache/silo-kvm-bench/vmlinuz-virt",
+  "kernel_bytes": 11744256,
+  "kernel_sha256": "65d640f2b04cfe36a714240a966071596b19fa60a0a9652ec76ab3a67993a823",
+  "initrd_fast_path": "/home/codegrey/.cache/silo-kvm-bench/bench-initrd-fast.cpio.gz",
+  "initrd_fast_sha256": "d8bf3fee12f04bb1b23852e943d1455fa1ca675f4a2ccbe525579ee70ba4b720",
+  "initrd_barrier_path": "/home/codegrey/.cache/silo-kvm-bench/bench-initrd-barrier.cpio.gz",
+  "initrd_barrier_sha256": "720d4c1ff1703eab7723511738d0c0dd3816fe088537957baa5e4415f85aa99f",
+  "busybox_sha256": "7da62d35e17190bb032a55c5e0390e0d832cb2f3f7fc5c4e83ae48fff471f2d6",
+  "loader_sha256": "a3f9d4664f494ffd08fec303e9ad8e20561befe4f307343a00638f8e741d51b1",
+  "alpine_release": "3.21.3"
+}

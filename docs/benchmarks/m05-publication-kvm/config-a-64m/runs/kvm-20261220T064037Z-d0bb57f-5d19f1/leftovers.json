@@ -1,0 +1,18 @@
+{
+  "before_recovery": {
+    "external_containers": [],
+    "tracked_pids": [],
+    "cgroups": [],
+    "silo_state_files": [],
+    "silo_instance_dirs": [],
+    "cleanup_errors": []
+  },
+  "after_recovery": {
+    "external_containers": [],
+    "tracked_pids": [],
+    "cgroups": [],
+    "silo_state_files": [],
+    "silo_instance_dirs": [],
+    "cleanup_errors": []
+  }
+}

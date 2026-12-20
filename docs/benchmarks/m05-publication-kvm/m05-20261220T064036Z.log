@@ -1,0 +1,58 @@
+[2026-12-20T06:40:34Z] === Silo M05 KVM RAM Sensitivity Publication Suite ===
+[2026-12-20T06:40:34Z] Repo: /home/codegrey/work/silo | Out: /home/codegrey/work/silo/docs/benchmarks/m05-publication-kvm | Cache: /home/codegrey/.cache/silo-kvm-bench | Resume: 0
+[2026-12-20T06:40:34Z] [1/6] Checking remote host prerequisites...
+[2026-12-20T06:40:34Z]   QEMU: QEMU emulator version 11.1.3 (qemu-11.1.3-1.fc45) (microvm=1)
+[2026-12-20T06:40:34Z]   MemAvailable: 5923 MiB
+[2026-12-20T06:40:34Z]   Disk free: repo=97330 MiB, cache=97330 MiB
+[2026-12-20T06:40:34Z]   cgroup v2 controllers: cpuset cpu io memory hugetlb pids rdma misc dmem
+[2026-12-20T06:40:34Z]   user cgroup (/user.slice/user-1002.slice/user@1002.service/tmux-spawn-d457085d-175f-4130-9169-aa77c9c22c6f.scope) controllers: cpu io memory pids
+[2026-12-20T06:40:34Z] [2/6] Verifying clean tracked Git state...
+[2026-12-20T06:40:34Z]   Clean HEAD: d0bb57f60ec1d65c0e2e2841eb094f0edb2a0ccd
+[2026-12-20T06:40:34Z] [3/6] Building/verifying reproducible static Silo binary...
+[2026-12-20T06:40:36Z]   silo SHA-256: 38059460184bd4e688993b9ab224f246e635c6925ab1dd8d106803d667dbd92a (vcs.modified=false)
+[2026-12-20T06:40:36Z]   Persistent log: /home/codegrey/work/silo/docs/benchmarks/m05-publication-kvm/m05-20261220T064036Z.log
+[2026-12-20T06:40:36Z] [4/6] Preparing/verifying shared guest kernel & initramfs artifacts...
+{
+  "created_utc": "2026-12-20T06:40:37Z",
+  "cache_dir": "/home/codegrey/.cache/silo-kvm-bench",
+  "kernel_path": "/home/codegrey/.cache/silo-kvm-bench/vmlinuz-virt",
+  "kernel_bytes": 11744256,
+  "kernel_sha256": "65d640f2b04cfe36a714240a966071596b19fa60a0a9652ec76ab3a67993a823",
+  "initrd_fast_path": "/home/codegrey/.cache/silo-kvm-bench/bench-initrd-fast.cpio.gz",
+  "initrd_fast_sha256": "d8bf3fee12f04bb1b23852e943d1455fa1ca675f4a2ccbe525579ee70ba4b720",
+  "initrd_barrier_path": "/home/codegrey/.cache/silo-kvm-bench/bench-initrd-barrier.cpio.gz",
+  "initrd_barrier_sha256": "720d4c1ff1703eab7723511738d0c0dd3816fe088537957baa5e4415f85aa99f",
+  "busybox_sha256": "7da62d35e17190bb032a55c5e0390e0d832cb2f3f7fc5c4e83ae48fff471f2d6",
+  "loader_sha256": "a3f9d4664f494ffd08fec303e9ad8e20561befe4f307343a00638f8e741d51b1",
+  "alpine_release": "3.21.3"
+}
+[2026-12-20T06:40:37Z]   kernel_sha256:         65d640f2b04cfe36a714240a966071596b19fa60a0a9652ec76ab3a67993a823
+[2026-12-20T06:40:37Z]   initrd_fast_sha256:    d8bf3fee12f04bb1b23852e943d1455fa1ca675f4a2ccbe525579ee70ba4b720
+[2026-12-20T06:40:37Z]   initrd_barrier_sha256: 720d4c1ff1703eab7723511738d0c0dd3816fe088537957baa5e4415f85aa99f
+[2026-12-20T06:40:37Z]   busybox_sha256:        7da62d35e17190bb032a55c5e0390e0d832cb2f3f7fc5c4e83ae48fff471f2d6
+[2026-12-20T06:40:37Z] [5/6] Running M05 memory sensitivity configurations (A=64M, B=96M, C=128M primary)...
+[2026-12-20T06:40:37Z]   [START] config-a-64m (Silo=64 MiB, QEMU=64 MiB)
+[KVM] [config-a-64m] Session 1/3 (seed=20261219)...
+[KVM] [config-a-64m] Session 2/3 (seed=20262228)...
+[BENCHMARK ERROR] strict mode: KVM warmup failed (qemu_kvm_q35 #4: guest_memory_panic)
+[2026-12-20T06:52:08Z]   [DONE] config-a-64m finished with failed verdict (rc=1, preserved) -> /home/codegrey/work/silo/docs/benchmarks/m05-publication-kvm/config-a-64m/runs/kvm-20261220T064037Z-d0bb57f-5d19f1
+[2026-12-20T06:52:08Z]   [START] config-b-96m (Silo=64 MiB, QEMU=96 MiB)
+[KVM] [config-b-96m] Session 1/3 (seed=20261219)...
+[KVM] [config-b-96m] Session 2/3 (seed=20262228)...
+[KVM] [config-b-96m] Session 3/3 (seed=20263237)...
+[KVM] Done: /home/codegrey/work/silo/docs/benchmarks/m05-publication-kvm/config-b-96m/runs/kvm-20261220T065208Z-d0bb57f-77e448 (validation=PASS)
+[2026-12-20T07:26:25Z]   [DONE] config-b-96m finished (rc=0, PASS) -> /home/codegrey/work/silo/docs/benchmarks/m05-publication-kvm/config-b-96m/runs/kvm-20261220T065208Z-d0bb57f-77e448
+[2026-12-20T07:26:25Z]   [START] config-c-128m (Silo=64 MiB, QEMU=128 MiB — PRIMARY STABILITY CANDIDATE)
+[KVM] [config-c-128m] Session 1/3 (seed=20261219)...
+[KVM] [config-c-128m] Session 2/3 (seed=20262228)...
+[KVM] [config-c-128m] Session 3/3 (seed=20263237)...
+[KVM] Done: /home/codegrey/work/silo/docs/benchmarks/m05-publication-kvm/config-c-128m/runs/kvm-20261220T072625Z-d0bb57f-e43783 (validation=PASS)
+[2026-12-20T08:00:40Z]   [DONE] config-c-128m finished (rc=0, PASS) -> /home/codegrey/work/silo/docs/benchmarks/m05-publication-kvm/config-c-128m/runs/kvm-20261220T072625Z-d0bb57f-e43783
+[2026-12-20T08:00:40Z] [6/6] Generating consolidated M05 RAM sensitivity report...
+Consolidated M05 report written to /home/codegrey/work/silo/docs/benchmarks/m05-publication-kvm/consolidated_report.md (artifact_parity_ok=True).
+[2026-12-20T08:00:40Z] === M05 Suite Complete ===
+[2026-12-20T08:00:40Z] Consolidated report: /home/codegrey/work/silo/docs/benchmarks/m05-publication-kvm/consolidated_report.md
+[2026-12-20T08:00:40Z] Consolidated JSON:   /home/codegrey/work/silo/docs/benchmarks/m05-publication-kvm/consolidated_summary.json
+[2026-12-20T08:00:40Z] State file:          /home/codegrey/work/silo/docs/benchmarks/m05-publication-kvm/m05_state.json
+[2026-12-20T08:00:40Z] Log file:            /home/codegrey/work/silo/docs/benchmarks/m05-publication-kvm/m05-20261220T064036Z.log
+[2026-12-20T08:00:40Z] [NOTICE] One or more configurations recorded a FAIL verdict (preserved honestly; inspect consolidated_report.md).
