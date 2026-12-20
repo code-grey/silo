@@ -806,13 +806,24 @@ def run_cli_suite(args: argparse.Namespace) -> int:
                 shutil.rmtree(cold_rt, ignore_errors=True)
 
         wu_csv.close(); att_csv.close(); mem_csv.close(); tp_csv.close(); tp_jobs_csv.close()
+        open_csvs = []
     finally:
+        for _cf in open_csvs:
+            try:
+                _cf.close()
+            except OSError:
+                pass
         before_lo, after_lo = tracker.recover()
         with open(os.path.join(run_dir, "leftovers.json"), "w") as lf:
             json.dump({"before_recovery": before_lo, "after_recovery": after_lo}, lf, indent=2)
         with open(os.path.join(run_dir, "metadata.json"), "w") as mf:
             json.dump(meta, mf, indent=2)
         shutil.rmtree(tmp_rt, ignore_errors=True)
+        # Always write report/validation even if preflight or warmup aborted early
+        try:
+            bl.write_report_from_run_dir(run_dir)
+        except Exception:
+            pass
 
     validation = bl.write_report_from_run_dir(run_dir)
     print(f"[CLI] Done: {run_dir} (validation={validation['overall']})")
@@ -1483,16 +1494,94 @@ def build_tiny_initrd(alpine_rootfs: str, out_path: str, hold_on_stdin: bool) ->
         shutil.rmtree(stage, ignore_errors=True)
 
 
+def effective_guest_mem_mib(args: argparse.Namespace) -> int:
+    """Return decoupled QEMU guest RAM MiB (defaults to Silo --mem-mib when omitted)."""
+    g = getattr(args, "guest_mem_mib", None)
+    return int(g) if g is not None else int(args.mem_mib)
+
+
+def prepare_kvm_artifacts(
+    cache_dir: str,
+    kernel_arg: str | None = None,
+    manifest_path: str | None = None,
+) -> dict[str, Any]:
+    """Download/locate Alpine virt kernel and build shared fast & barrier initrds once."""
+    os.makedirs(cache_dir, exist_ok=True)
+    alpine_rootfs = os.path.join(os.path.expanduser("~"), ".silo", "images", "alpine", "rootfs")
+    bb_src = os.path.join(alpine_rootfs, "bin", "busybox")
+    if not os.path.isfile(bb_src):
+        raise bl.BenchmarkError(f"missing cached Silo Alpine rootfs at {alpine_rootfs} (run a Silo alpine container once to populate cache)")
+    rel_src = os.path.join(alpine_rootfs, "etc", "alpine-release")
+    alpine_release = bl.read_str_or_none(rel_src) or "unknown"
+    loader_sha = "unknown"
+    lib_dir = os.path.join(alpine_rootfs, "lib")
+    if os.path.isdir(lib_dir):
+        for fn in sorted(os.listdir(lib_dir)):
+            if fn.startswith("ld-musl-"):
+                loader_sha = bl.sha256_file(os.path.join(lib_dir, fn))
+                break
+
+    kernel_path = kernel_arg or os.path.join(cache_dir, "vmlinuz-virt")
+    if not os.path.isfile(kernel_path):
+        url = "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/netboot/vmlinuz-virt"
+        urllib.request.urlretrieve(url, kernel_path + ".tmp")
+        os.replace(kernel_path + ".tmp", kernel_path)
+    initrd_fast = os.path.join(cache_dir, "bench-initrd-fast.cpio.gz")
+    initrd_barrier = os.path.join(cache_dir, "bench-initrd-barrier.cpio.gz")
+    bb_sha = build_tiny_initrd(alpine_rootfs, initrd_fast, hold_on_stdin=False)
+    build_tiny_initrd(alpine_rootfs, initrd_barrier, hold_on_stdin=True)
+    manifest = {
+        "created_utc": bl.utc_now(),
+        "cache_dir": cache_dir,
+        "kernel_path": kernel_path,
+        "kernel_bytes": os.path.getsize(kernel_path),
+        "kernel_sha256": bl.sha256_file(kernel_path),
+        "initrd_fast_path": initrd_fast,
+        "initrd_fast_sha256": bl.sha256_file(initrd_fast),
+        "initrd_barrier_path": initrd_barrier,
+        "initrd_barrier_sha256": bl.sha256_file(initrd_barrier),
+        "busybox_sha256": bb_sha,
+        "loader_sha256": loader_sha,
+        "alpine_release": alpine_release,
+    }
+    if manifest_path:
+        os.makedirs(os.path.dirname(os.path.abspath(manifest_path)), exist_ok=True)
+        with open(manifest_path, "w") as mf:
+            json.dump(manifest, mf, indent=2)
+    return manifest
+
+
+def verify_kvm_artifact_hashes(
+    actual: dict[str, Any],
+    expected: dict[str, str | None],
+) -> tuple[bool, str]:
+    """Verify kernel, initramfs, and BusyBox SHA-256 hashes match expected manifest values."""
+    mismatches: list[str] = []
+    for key, exp in expected.items():
+        if not exp:
+            continue
+        act = str(actual.get(key) or "").strip().lower()
+        if act != exp.strip().lower():
+            mismatches.append(f"{key}: expected {exp.strip().lower()}, got {act}")
+    if mismatches:
+        return False, "; ".join(mismatches)
+    return True, "all expected artifact hashes match"
+
+
 def run_kvm_suite(args: argparse.Namespace) -> int:
     if not os.path.exists("/dev/kvm") or not os.access("/dev/kvm", os.R_OK | os.W_OK):
         raise bl.BenchmarkError("/dev/kvm is missing or not read/writable")
     if not shutil.which("qemu-system-x86_64"):
         raise bl.BenchmarkError("qemu-system-x86_64 not found")
 
+    guest_mem_mib = effective_guest_mem_mib(args)
     meta = bl.collect_build_and_host_metadata(REPO_ROOT, args.bin)
     meta["suite"] = "kvm"
     meta["timestamp_utc"] = bl.utc_now()
     meta["strict"] = args.strict
+    if getattr(args, "config_id", None):
+        meta["config_id"] = args.config_id
+        meta["primary_candidate"] = bool(getattr(args, "primary_candidate", False))
     meta["sessions"] = args.sessions
     meta["warmup"] = args.warmup
     meta["runs_per_session"] = args.runs
@@ -1504,6 +1593,8 @@ def run_kvm_suite(args: argparse.Namespace) -> int:
     meta["limits"] = {
         "memory_mib": args.mem_mib,
         "memory_bytes": args.mem_mib * 1024 * 1024,
+        "guest_memory_mib": guest_mem_mib,
+        "guest_memory_bytes": guest_mem_mib * 1024 * 1024,
         "pids": args.pids,
         "cpus": args.cpus,
         "cpu_max": f"{max(1000, int(args.cpus * 100000))} 100000",
@@ -1519,6 +1610,7 @@ def run_kvm_suite(args: argparse.Namespace) -> int:
     tracker = ResourceTracker(tmp_rt)
     host_netns = bl.read_netns(os.getpid())
     os.makedirs(args.cache_dir, exist_ok=True)
+    open_csvs: list[IncrementalCSV] = []
 
     try:
         alpine_rootfs = os.path.join(os.path.expanduser("~"), ".silo", "images", "alpine", "rootfs")
@@ -1527,41 +1619,55 @@ def run_kvm_suite(args: argparse.Namespace) -> int:
             env=silo_env,
         )
         kernel_path = args.kernel or os.path.join(args.cache_dir, "vmlinuz-virt")
-        if not os.path.isfile(kernel_path):
-            url = "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/netboot/vmlinuz-virt"
-            urllib.request.urlretrieve(url, kernel_path + ".tmp")
-            os.replace(kernel_path + ".tmp", kernel_path)
         initrd_fast = os.path.join(args.cache_dir, "bench-initrd-fast.cpio.gz")
         initrd_barrier = os.path.join(args.cache_dir, "bench-initrd-barrier.cpio.gz")
-        bb_sha = build_tiny_initrd(alpine_rootfs, initrd_fast, hold_on_stdin=False)
-        build_tiny_initrd(alpine_rootfs, initrd_barrier, hold_on_stdin=True)
+        if getattr(args, "skip_build_artifacts", False):
+            for req_p in (kernel_path, initrd_fast, initrd_barrier):
+                if not os.path.isfile(req_p):
+                    raise bl.BenchmarkError(f"--skip-build-artifacts set, but missing {req_p}")
+            bb_sha = bl.sha256_file(os.path.join(alpine_rootfs, "bin", "busybox"))
+        else:
+            if not os.path.isfile(kernel_path):
+                url = "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/netboot/vmlinuz-virt"
+                urllib.request.urlretrieve(url, kernel_path + ".tmp")
+                os.replace(kernel_path + ".tmp", kernel_path)
+            bb_sha = build_tiny_initrd(alpine_rootfs, initrd_fast, hold_on_stdin=False)
+            build_tiny_initrd(alpine_rootfs, initrd_barrier, hold_on_stdin=True)
 
-        q35_argv = build_qemu_argv("q35", kernel_path, initrd_fast, args.mem_mib)
-        mvm_argv = build_qemu_argv("microvm", kernel_path, initrd_fast, args.mem_mib)
+        actual_art_hashes = {
+            "kernel_sha256": bl.sha256_file(kernel_path),
+            "initrd_fast_sha256": bl.sha256_file(initrd_fast),
+            "initrd_barrier_sha256": bl.sha256_file(initrd_barrier),
+            "busybox_sha256": bb_sha,
+        }
+        exp_art_hashes = {
+            "kernel_sha256": getattr(args, "expected_kernel_sha256", None),
+            "initrd_fast_sha256": getattr(args, "expected_initrd_fast_sha256", None),
+            "initrd_barrier_sha256": getattr(args, "expected_initrd_barrier_sha256", None),
+            "busybox_sha256": getattr(args, "expected_busybox_sha256", None),
+        }
+        ah_ok, ah_detail = verify_kvm_artifact_hashes(actual_art_hashes, exp_art_hashes)
+        if args.strict and not ah_ok:
+            raise bl.BenchmarkError(f"strict mode: KVM artifact hash mismatch: {ah_detail}")
+
+        q35_argv = build_qemu_argv("q35", kernel_path, initrd_fast, guest_mem_mib)
+        mvm_argv = build_qemu_argv("microvm", kernel_path, initrd_fast, guest_mem_mib)
         rc, qver_b, _, _ = bl.run_cmd(["qemu-system-x86_64", "--version"])
         qver = qver_b.decode(errors="replace").splitlines()[0].strip() if rc == 0 and qver_b else "unknown"
         has_microvm = bl.run_cmd(["qemu-system-x86_64", "-machine", "microvm,help"])[0] == 0
-
-        # Preflight self-test (fails loudly with full serial output!)
-        for label, argv in [("q35", q35_argv)] + ([("microvm", mvm_argv)] if has_microvm else []):
-            prc, pout, perr, pto = bl.run_cmd(argv, timeout=20, stdin_data=b"")
-            ok_line, rsn = bl.validate_exact_line(pout.decode("utf-8", errors="replace"), bl.READY_MARKER)
-            if pto or prc != 0 or not ok_line:
-                save_diag(run_dir, f"preflight-{label}.log", pout + b"\n---STDERR---\n" + perr)
-                if label == "q35" or args.strict:
-                    raise bl.BenchmarkError(f"QEMU {label} preflight failed (rc={prc}, to={pto}, reason={rsn})")
-                has_microvm = False
 
         ksm = bl.read_str_or_none("/sys/kernel/mm/ksm/run")
         meta["qemu_artifacts"] = {
             "qemu_version": qver,
             "kernel_path": kernel_path,
             "kernel_bytes": os.path.getsize(kernel_path),
-            "kernel_sha256": bl.sha256_file(kernel_path),
-            "initrd_fast_sha256": bl.sha256_file(initrd_fast),
-            "initrd_barrier_sha256": bl.sha256_file(initrd_barrier),
+            "kernel_sha256": actual_art_hashes["kernel_sha256"],
+            "initrd_fast_sha256": actual_art_hashes["initrd_fast_sha256"],
+            "initrd_barrier_sha256": actual_art_hashes["initrd_barrier_sha256"],
             "busybox_sha256": bb_sha,
+            "artifact_hash_check": {"ok": ah_ok, "detail": ah_detail},
             "ksm_run": ksm,
+            "guest_mem_mib": guest_mem_mib,
             "q35_argv": q35_argv,
             "microvm_argv": mvm_argv if has_microvm else None,
         }
@@ -1572,6 +1678,20 @@ def run_kvm_suite(args: argparse.Namespace) -> int:
         if has_microvm:
             meta["engines"]["qemu_kvm_microvm"] = {"version": qver, "transport": "serial-stdio", "storage_driver": "initramfs", "cache_verified": True, "alpine_release": silo_id["alpine_release"], "busybox_sha256": bb_sha, "loader_sha256": silo_id["loader_sha256"]}
         meta["alpine_parity_check"] = {"ok": True, "detail": "QEMU initramfs built directly from Silo's cached Alpine BusyBox & loader"}
+
+        # Preflight self-test (fails loudly with full serial output & panic classification!)
+        for label, argv in [("q35", q35_argv)] + ([("microvm", mvm_argv)] if has_microvm else []):
+            prc, pout, perr, pto = bl.run_cmd(argv, timeout=20, stdin_data=b"")
+            pklass = bl.classify_kvm_failure(prc, pto, pout, perr, None, bl.READY_MARKER)
+            if pklass != "ok":
+                diag_body = (
+                    f"CLASS={pklass}\nEXIT_CODE={prc}\nTIMED_OUT={pto}\nSECONDARY_ERROR=None\n"
+                    f"GUEST_MEM_MIB={guest_mem_mib}\nARGV={json.dumps(argv)}\n---STDOUT---\n"
+                ).encode("utf-8") + pout + b"\n---STDERR---\n" + perr
+                save_diag(run_dir, f"preflight-{label}.log", diag_body)
+                if label == "q35" or args.strict:
+                    raise bl.BenchmarkError(f"QEMU {label} preflight failed (class={pklass}, rc={prc}, to={pto})")
+                has_microvm = False
 
         # Verify Silo effective limits
         sjob = BarrierJob(
@@ -1599,9 +1719,10 @@ def run_kvm_suite(args: argparse.Namespace) -> int:
 
         wu_csv = IncrementalCSV(os.path.join(run_dir, "warmups.csv"), ["session", "workload", "warmup_idx", "status", "exit_code", "boot_to_ready_ms", "full_exit_ms", "reason"])
         att_csv = IncrementalCSV(os.path.join(run_dir, "attempts.csv"), ["session", "order", "phase_group", "workload", "is_principal", "attempt", "status", "exit_code", "boot_to_ready_ms", "full_exit_ms", "reason", "diag"])
-        mem_csv = IncrementalCSV(os.path.join(run_dir, "memory.csv"), ["session", "concurrency", "runtime", "rep", "verified_overlap", "tree_rss_mib", "tree_pss_mib", "cgroup_sum_kib", "memavail_drop_mib", "note"])
+        mem_csv = IncrementalCSV(os.path.join(run_dir, "memory.csv"), ["session", "concurrency", "runtime", "rep", "verified_overlap", "tree_rss_mib", "tree_pss_mib", "cgroup_sum_kib", "memavail_drop_mib", "failure_class", "note"])
         tp_csv = IncrementalCSV(os.path.join(run_dir, "throughput.csv"), ["session", "concurrency", "runtime", "rep", "attempts", "successes", "failures", "timeouts", "elapsed_ms", "jobs_per_sec"])
         tp_jobs_csv = IncrementalCSV(os.path.join(run_dir, "throughput_jobs.csv"), ["session", "concurrency", "runtime", "rep", "job_idx", "status", "exit_code", "start_ns", "end_ns", "elapsed_ms", "boot_to_ready_ms", "process_exit_ms", "reason"])
+        open_csvs = [wu_csv, att_csv, mem_csv, tp_csv, tp_jobs_csv]
 
         def run_one_exec(cmd: list[str], env: dict[str, str] | None, diag_name: str, save_fail_diag: bool = True) -> tuple[str, int, float | None, float, str, str]:
             jb = BarrierJob(cmd, env, marker=bl.READY_MARKER)
@@ -1609,17 +1730,21 @@ def run_kvm_suite(args: argparse.Namespace) -> int:
             assert jb.proc is not None
             tracker.add_pid(jb.proc.pid)
             ok = jb.finish(args.timeout)
+            stdout_b = bytes(jb.stdout_buf)
+            stderr_b = bytes(jb.stderr_buf)
             br_ms = ((jb.ready_ns - jb.start_ns) / 1e6) if jb.ready_ns is not None else None
             fe_ms = ((jb.exit_ns - jb.start_ns) / 1e6) if jb.exit_ns is not None else 0.0
-            if not ok:
-                klass = bl.classify_kvm_failure(jb.exit_code, jb.timed_out, bytes(jb.stdout_buf), bytes(jb.stderr_buf), jb.comm_error, bl.READY_MARKER)
+            klass = bl.classify_kvm_failure(jb.exit_code, jb.timed_out, stdout_b, stderr_b, jb.comm_error, bl.READY_MARKER)
+            if (not ok) or klass != "ok":
+                if klass == "ok":
+                    klass = "nonzero_exit"
                 diag_rel = ""
                 if save_fail_diag:
                     diag_body = (
                         f"CLASS={klass}\nEXIT_CODE={jb.exit_code}\nTIMED_OUT={jb.timed_out}\n"
-                        f"COMM_ERROR={jb.comm_error}\nBOOT_TO_READY_MS={br_ms}\nFULL_EXIT_MS={fe_ms:.3f}\n"
-                        f"ARGV={json.dumps(cmd)}\n---STDOUT---\n"
-                    ).encode("utf-8") + bytes(jb.stdout_buf) + b"\n---STDERR---\n" + bytes(jb.stderr_buf)
+                        f"SECONDARY_ERROR={jb.comm_error}\nBOOT_TO_READY_MS={br_ms}\nFULL_EXIT_MS={fe_ms:.3f}\n"
+                        f"GUEST_MEM_MIB={guest_mem_mib}\nARGV={json.dumps(cmd)}\n---STDOUT---\n"
+                    ).encode("utf-8") + stdout_b + b"\n---STDERR---\n" + stderr_b
                     diag_rel = save_diag(run_dir, diag_name, diag_body)
                 status = "timeout" if klass == "timeout" else "fail"
                 return status, (jb.exit_code if jb.exit_code is not None else -1), br_ms, fe_ms, klass, diag_rel
@@ -1634,7 +1759,7 @@ def run_kvm_suite(args: argparse.Namespace) -> int:
         wl_map = {n: (c, e) for n, c, e in wls}
 
         for s_idx, seed in enumerate(seeds, 1):
-            print(f"[KVM] Session {s_idx}/{args.sessions} (seed={seed})...")
+            print(f"[KVM] [{meta.get('config_id', f'guest-{guest_mem_mib}m')}] Session {s_idx}/{args.sessions} (seed={seed})...", flush=True)
             rng = random.Random(seed)
             for wl, cmd, env in wls:
                 for wi in range(1, args.warmup + 1):
@@ -1663,7 +1788,7 @@ def run_kvm_suite(args: argparse.Namespace) -> int:
                     "reason": rsn, "diag": diag_rel,
                 })
 
-            # Synchronized concurrent memory (true stdin readiness + release barrier for Silo AND QEMU!)
+            # Synchronized concurrent memory (strict BENCH_READY + BENCH_RELEASED + timestamp order!)
             for conc, rt, rep in mem_waves:
                 before_av = bl.read_memavail_kb()
                 jobs: list[BarrierJob] = []
@@ -1673,16 +1798,19 @@ def run_kvm_suite(args: argparse.Namespace) -> int:
                                "--cpus", str(args.cpus), "-t", "30s", "/bin/sh", "-c", f"echo {bl.READY_MARKER}; read _; echo BENCH_RELEASED"]
                         env = silo_env
                     elif rt == "qemu_kvm_q35":
-                        cmd, env = build_qemu_argv("q35", kernel_path, initrd_barrier, args.mem_mib), None
+                        cmd, env = build_qemu_argv("q35", kernel_path, initrd_barrier, guest_mem_mib), None
                     else:
-                        cmd, env = build_qemu_argv("microvm", kernel_path, initrd_barrier, args.mem_mib), None
+                        cmd, env = build_qemu_argv("microvm", kernel_path, initrd_barrier, guest_mem_mib), None
                     jb = BarrierJob(cmd, env, marker=bl.READY_MARKER, released_marker="BENCH_RELEASED")
                     jb.start()
                     assert jb.proc is not None
                     tracker.add_pid(jb.proc.pid)
                     jobs.append(jb)
 
-                ready_cnt = sum(1 for jb in jobs if jb.wait_ready(25))
+                ready_cnt = sum(
+                    1 for jb in jobs
+                    if jb.wait_ready(25) and jb.ready_ns is not None and not bl.has_guest_panic(bytes(jb.stdout_buf), bytes(jb.stderr_buf))
+                )
                 roots = [jb.proc.pid for jb in jobs if jb.proc]
                 pid_ticks = [(p, bl.read_proc_start_ticks(p)) for p in roots]
                 cg_sum_bytes = 0
@@ -1708,21 +1836,51 @@ def run_kvm_suite(args: argparse.Namespace) -> int:
                 if ov_ok and not tree_complete:
                     ov_ok = False
                     ov_note = f"incomplete_tree:{tree_note}"
-                for jb in jobs:
-                    jb.release()
+
+                release_oks = [jb.release() for jb in jobs]
                 failed_after_release = 0
+                wave_classes: list[str] = []
                 for j_idx, jb in enumerate(jobs):
                     ok_fin = jb.finish(20)
-                    if not ok_fin or jb.released_ns is None:
+                    stdout_b = bytes(jb.stdout_buf)
+                    stderr_b = bytes(jb.stderr_buf)
+                    ts_order_ok = (
+                        jb.ready_ns is not None
+                        and jb.released_ns is not None
+                        and jb.exit_ns is not None
+                        and (jb.start_ns <= jb.ready_ns <= jb.released_ns <= jb.exit_ns)
+                    )
+                    klass = bl.classify_kvm_failure(
+                        jb.exit_code, jb.timed_out, stdout_b, stderr_b, jb.comm_error,
+                        bl.READY_MARKER, released_marker="BENCH_RELEASED", released_ns=jb.released_ns,
+                    )
+                    if (not ok_fin) or (not release_oks[j_idx]) or (not ts_order_ok) or klass != "ok":
+                        if klass == "ok":
+                            klass = "bad_timestamp_order" if not ts_order_ok else ("comm_failure" if not release_oks[j_idx] else "nonzero_exit")
                         failed_after_release += 1
-                        klass = bl.classify_kvm_failure(jb.exit_code, jb.timed_out, bytes(jb.stdout_buf), bytes(jb.stderr_buf), jb.comm_error, bl.READY_MARKER)
+                        wave_classes.append(klass)
                         save_diag(
                             run_dir, f"mem-s{s_idx}-{rt}-c{conc}-r{rep}-j{j_idx}.log",
-                            (f"CLASS={klass}\nEXIT_CODE={jb.exit_code}\nTIMED_OUT={jb.timed_out}\nRELEASED={jb.released_ns is not None}\nARGV={json.dumps(jb.cmd)}\n---STDOUT---\n").encode() + bytes(jb.stdout_buf) + b"\n---STDERR---\n" + bytes(jb.stderr_buf),
+                            (
+                                f"CLASS={klass}\nEXIT_CODE={jb.exit_code}\nTIMED_OUT={jb.timed_out}\n"
+                                f"SECONDARY_ERROR={jb.comm_error}\nRELEASE_CALL_OK={release_oks[j_idx]}\n"
+                                f"RELEASED={jb.released_ns is not None}\nTS_ORDER_OK={ts_order_ok}\n"
+                                f"GUEST_MEM_MIB={guest_mem_mib}\nARGV={json.dumps(jb.cmd)}\n---STDOUT---\n"
+                            ).encode("utf-8") + stdout_b + b"\n---STDERR---\n" + stderr_b,
                         )
-                if ov_ok and failed_after_release > 0:
+                fail_cls = ""
+                if failed_after_release > 0:
                     ov_ok = False
-                    ov_note = f"post_release_failures={failed_after_release}"
+                    # Prefer panic class over secondary errors when summarizing the wave
+                    for pref in ("guest_memory_panic", "boot_failure", "insufficient_resources", "timeout"):
+                        if pref in wave_classes:
+                            fail_cls = pref
+                            break
+                    if not fail_cls:
+                        fail_cls = wave_classes[0]
+                    ov_note = f"{fail_cls};failed_jobs={failed_after_release}" if ov_note == "verified" else f"{fail_cls};{ov_note};failed_jobs={failed_after_release}"
+                elif not ov_ok:
+                    fail_cls = "incomplete_tree" if not tree_complete else "overlap_failed"
                 drop_mib = ((before_av - after_av) / 1024.0) if (before_av is not None and after_av is not None) else None
                 mem_csv.write({
                     "session": s_idx, "concurrency": conc, "runtime": rt, "rep": rep,
@@ -1731,6 +1889,7 @@ def run_kvm_suite(args: argparse.Namespace) -> int:
                     "tree_pss_mib": round(pss_kb / 1024.0, 2) if (ov_ok and pss_kb is not None) else None,
                     "cgroup_sum_kib": round(cg_sum_bytes / 1024.0, 1) if (ov_ok and cg_seen) else None,
                     "memavail_drop_mib": round(drop_mib, 2) if (ov_ok and drop_mib is not None) else None,
+                    "failure_class": fail_cls,
                     "note": ov_note,
                 })
 
@@ -1748,15 +1907,23 @@ def run_kvm_suite(args: argparse.Namespace) -> int:
                     tracker.add_pid(jb.proc.pid)
                     ok = jb.finish(args.timeout)
                     en_ns = time.monotonic_ns()
+                    stdout_b = bytes(jb.stdout_buf)
+                    stderr_b = bytes(jb.stderr_buf)
                     br_ms = ((jb.ready_ns - jb.start_ns) / 1e6) if jb.ready_ns is not None else None
                     pe_ms = ((jb.exit_ns - jb.start_ns) / 1e6) if jb.exit_ns is not None else None
-                    if not ok:
-                        klass = bl.classify_kvm_failure(jb.exit_code, jb.timed_out, bytes(jb.stdout_buf), bytes(jb.stderr_buf), jb.comm_error, bl.READY_MARKER)
+                    klass = bl.classify_kvm_failure(jb.exit_code, jb.timed_out, stdout_b, stderr_b, jb.comm_error, bl.READY_MARKER)
+                    if (not ok) or klass != "ok":
+                        if klass == "ok":
+                            klass = "nonzero_exit"
                         status = "timeout" if klass == "timeout" else "fail"
                         with diag_lock:
                             fail_diags.append((
                                 f"tp-s{s_idx}-{rt}-{conc}-{rep}-{idx}.log",
-                                (f"CLASS={klass}\nEXIT_CODE={jb.exit_code}\nTIMED_OUT={jb.timed_out}\nARGV={json.dumps(cmd)}\n---STDOUT---\n").encode() + bytes(jb.stdout_buf) + b"\n---STDERR---\n" + bytes(jb.stderr_buf),
+                                (
+                                    f"CLASS={klass}\nEXIT_CODE={jb.exit_code}\nTIMED_OUT={jb.timed_out}\n"
+                                    f"SECONDARY_ERROR={jb.comm_error}\nGUEST_MEM_MIB={guest_mem_mib}\n"
+                                    f"ARGV={json.dumps(cmd)}\n---STDOUT---\n"
+                                ).encode("utf-8") + stdout_b + b"\n---STDERR---\n" + stderr_b,
                             ))
                     else:
                         status, klass = "ok", ""
@@ -1812,13 +1979,24 @@ def run_kvm_suite(args: argparse.Namespace) -> int:
                 shutil.rmtree(cold_rt, ignore_errors=True)
 
         wu_csv.close(); att_csv.close(); mem_csv.close(); tp_csv.close(); tp_jobs_csv.close()
+        open_csvs = []
     finally:
+        for _cf in open_csvs:
+            try:
+                _cf.close()
+            except OSError:
+                pass
         before_lo, after_lo = tracker.recover()
         with open(os.path.join(run_dir, "leftovers.json"), "w") as lf:
             json.dump({"before_recovery": before_lo, "after_recovery": after_lo}, lf, indent=2)
         with open(os.path.join(run_dir, "metadata.json"), "w") as mf:
             json.dump(meta, mf, indent=2)
         shutil.rmtree(tmp_rt, ignore_errors=True)
+        # Always write report/validation even if preflight or warmup aborted early
+        try:
+            bl.write_report_from_run_dir(run_dir)
+        except Exception:
+            pass
 
     validation = bl.write_report_from_run_dir(run_dir)
     print(f"[KVM] Done: {run_dir} (validation={validation['overall']})")
@@ -1834,6 +2012,14 @@ def build_parser() -> argparse.ArgumentParser:
     pr = sub.add_parser("regen", help="Regenerate summary.csv, validation.json, and report.md offline")
     pr.add_argument("run_dir")
     pr.add_argument("--strict", action="store_true", help="Exit non-zero if validation overall != PASS")
+
+    pp = sub.add_parser("prepare-kvm-artifacts", help="Build shared KVM kernel & initrd artifacts once")
+    pp.add_argument("--cache-dir", default=os.environ.get("KVM_CACHE_DIR", os.path.expanduser("~/.cache/silo-kvm-bench")))
+    pp.add_argument("--kernel", default=os.environ.get("KVM_KERNEL", None))
+    pp.add_argument("--manifest", required=True)
+
+    pm = sub.add_parser("m05-report", help="Generate consolidated M05 RAM sensitivity report")
+    pm.add_argument("base_dir")
 
     for name in ("cli", "api", "kvm"):
         sp = sub.add_parser(name)
@@ -1856,6 +2042,14 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--concurrency", default="1,5,10")
         sp.add_argument("--seed-base", type=int, default=20261219)
         sp.add_argument("--mem-mib", type=int, default=64)
+        sp.add_argument("--guest-mem-mib", type=int, default=(int(os.environ["KVM_GUEST_MEM_MIB"]) if os.environ.get("KVM_GUEST_MEM_MIB") else None))
+        sp.add_argument("--config-id", default=None)
+        sp.add_argument("--primary-candidate", action="store_true")
+        sp.add_argument("--skip-build-artifacts", action="store_true")
+        sp.add_argument("--expected-kernel-sha256", default=None)
+        sp.add_argument("--expected-initrd-fast-sha256", default=None)
+        sp.add_argument("--expected-initrd-barrier-sha256", default=None)
+        sp.add_argument("--expected-busybox-sha256", default=None)
         sp.add_argument("--pids", type=int, default=50)
         sp.add_argument("--cpus", type=float, default=1.0)
         sp.add_argument("--timeout", type=float, default=20.0)
@@ -1872,11 +2066,23 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.suite == "regen":
         val = bl.write_report_from_run_dir(args.run_dir)
-        print(f"Regenerated {args.run_dir} offline (validation={val['overall']}).")
+        print(f"Regenerated {args.run_dir} offline (overall={val['overall']}, data_integrity={val['data_integrity']}, execution_reliability={val['execution_reliability']}).")
         return 1 if (args.strict and val["overall"] != "PASS") else 0
+    if args.suite == "prepare-kvm-artifacts":
+        try:
+            manifest = prepare_kvm_artifacts(args.cache_dir, args.kernel, args.manifest)
+            print(json.dumps(manifest, indent=2))
+            return 0
+        except bl.BenchmarkError as exc:
+            print(f"[BENCHMARK ERROR] {exc}", file=sys.stderr)
+            return 1
+    if args.suite == "m05-report":
+        res = bl.generate_m05_consolidated_report(args.base_dir)
+        print(f"Consolidated M05 report written to {args.base_dir}/consolidated_report.md (artifact_parity_ok={res['artifact_parity_ok']}).")
+        return 0
     if args.regen:
         val = bl.write_report_from_run_dir(args.regen)
-        print(f"Regenerated {args.regen} offline (validation={val['overall']}).")
+        print(f"Regenerated {args.regen} offline (overall={val['overall']}, data_integrity={val['data_integrity']}, execution_reliability={val['execution_reliability']}).")
         return 1 if (args.strict and val["overall"] != "PASS") else 0
     if args.smoke:
         args.sessions = 1

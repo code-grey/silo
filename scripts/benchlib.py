@@ -19,6 +19,7 @@ import os
 import platform
 import shutil
 import socket
+import statistics
 import struct
 import subprocess
 import time
@@ -446,6 +447,19 @@ def pid_alive_with_ticks(pid: int, start_ticks: str | None = None, reject_zombie
     return True
 
 
+def has_guest_panic(stdout_bytes: bytes, stderr_bytes: bytes) -> bool:
+    """Return True if guest serial output contains any Linux kernel panic or OOM deadlock signature."""
+    low = (stdout_bytes + b"\n" + stderr_bytes).decode("utf-8", errors="replace").lower()
+    if "system is deadlocked on memory" in low:
+        return True
+    if "out of memory and no killable processes" in low:
+        return True
+    for tok in ("kernel panic", "not syncing", "oops:", "general protection fault"):
+        if tok in low:
+            return True
+    return False
+
+
 def classify_kvm_failure(
     exit_code: int | None,
     timed_out: bool,
@@ -453,28 +467,50 @@ def classify_kvm_failure(
     stderr_bytes: bytes,
     comm_error: str | None = None,
     expected_marker: str = READY_MARKER,
+    released_marker: str | None = None,
+    released_ns: int | None = None,
 ) -> str:
-    """Classify KVM/QEMU or workload failures into distinct root-cause categories."""
-    if comm_error:
-        return "comm_failure"
-    if timed_out:
-        return "timeout"
+    """Classify KVM/QEMU or workload failures into distinct root-cause categories.
+
+    Detects guest kernel panics and memory exhaustion BEFORE generic communication
+    errors so secondary BrokenPipeError never masks an OOM panic.
+    """
     combined = (stdout_bytes + b"\n" + stderr_bytes).decode("utf-8", errors="replace")
     low = combined.lower()
-    for tok in ("cannot allocate memory", "enomem", "could not allocate", "out of memory", "resource temporarily unavailable"):
-        if tok in low:
-            return "insufficient_resources"
+    # 1. Guest memory panic (highest priority: never masked by BrokenPipeError or exit_code=0)
+    if (
+        "system is deadlocked on memory" in low
+        or "out of memory and no killable processes" in low
+        or ("kernel panic" in low and ("out of memory" in low or "deadlocked on memory" in low or "oom" in low))
+    ):
+        return "guest_memory_panic"
+    # 2. Other kernel panics / fatal boot failures
     for tok in ("kernel panic", "not syncing", "oops:", "unable to mount root", "vfs: cannot open", "failed to execute /init", "segmentation fault", "general protection fault"):
         if tok in low:
             return "boot_failure"
+    # 3. Host or guest memory/resource exhaustion
+    for tok in ("cannot allocate memory", "enomem", "could not allocate", "out of memory", "resource temporarily unavailable"):
+        if tok in low:
+            return "insufficient_resources"
+    # 4. Timeout
+    if timed_out:
+        return "timeout"
+    # 5. Secondary/direct communication error
+    if comm_error:
+        return "comm_failure"
+    # 6. Non-zero exit
     if exit_code is not None and exit_code != 0:
         return "nonzero_exit"
+    # 7. Missing readiness marker (premature silent exit vs unexpected output)
     out_text = stdout_bytes.decode("utf-8", errors="replace")
     ok_line, _ = validate_exact_line(out_text, expected_marker)
     if not ok_line:
         if len(stdout_bytes.strip()) == 0 and len(stderr_bytes.strip()) == 0:
             return "premature_exit"
         return "missing_marker"
+    # 8. Missing explicit release acknowledgement
+    if released_marker is not None and released_ns is None:
+        return "missing_release_ack"
     return "ok"
 
 
@@ -732,16 +768,17 @@ def evaluate_methodology(
     throughput_rows: list[dict[str, Any]] | None = None,
     throughput_jobs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Strict PASS/FAIL methodology validator covering latency, memory, throughput, and provenance.
+    """Strict PASS/FAIL methodology validator covering data integrity and execution reliability.
 
-    Rejects metadata-only datasets, missing mandatory files/fields, unknown revisions,
-    missing sessions, duplicate attempts, schedule mismatches, invalid/non-finite
-    timings, mismatched throughput math, invalid overlap samples, and leftovers.
+    Separates data-integrity verdicts (complete, authentic, internally consistent
+    evidence) from execution-reliability verdicts (zero unexpected workload failures,
+    zero invalid memory waves, zero leftovers). A fully successful publication
+    verdict (overall=PASS) requires both to PASS.
     """
     checks: list[dict[str, Any]] = []
 
-    def add(name: str, passed: bool, detail: str, category: str = "overall") -> None:
-        checks.append({"check": name, "category": category, "status": "PASS" if passed else "FAIL", "detail": detail})
+    def add(name: str, passed: bool, detail: str, category: str = "overall", kind: str = "integrity") -> None:
+        checks.append({"check": name, "category": category, "kind": kind, "status": "PASS" if passed else "FAIL", "detail": detail})
 
     # 1. Mandatory evidence files (when run_dir is provided)
     mandatory_files = [
@@ -824,6 +861,7 @@ def evaluate_methodology(
         wu_complete,
         f"warmup_attempts={len(warmups)}, warmup_failures={wu_fails}, sessions={sorted(wu_sessions)}",
         category="latency",
+        kind="reliability",
     )
 
     # 5. Attempts completeness, uniqueness, schedule correspondence, finite timings
@@ -834,6 +872,9 @@ def evaluate_methodology(
     dup_ord = 0
     bad_statuses = 0
     bad_timings = 0
+    att_failures = 0
+    att_timeouts = 0
+    fail_categories: dict[str, int] = {}
     att_sessions: set[str] = set()
     principal_counts: dict[tuple[str, str], int] = {}
     exp_runs = int(meta.get("runs_per_session") or 0) if isinstance(meta.get("runs_per_session"), int) else 0
@@ -857,6 +898,14 @@ def evaluate_methodology(
         st = r.get("status")
         if st not in ("ok", "fail", "timeout", "excluded"):
             bad_statuses += 1
+        elif st == "fail":
+            att_failures += 1
+            rsn = str(r.get("reason") or "unknown")
+            fail_categories[rsn] = fail_categories.get(rsn, 0) + 1
+        elif st == "timeout":
+            att_timeouts += 1
+            rsn = str(r.get("reason") or "timeout")
+            fail_categories[rsn] = fail_categories.get(rsn, 0) + 1
         if st == "ok":
             for _mname, col in metric_cols:
                 if col in r:
@@ -887,6 +936,13 @@ def evaluate_methodology(
     )
     add("no_invalid_attempt_status", bad_statuses == 0, f"invalid_statuses={bad_statuses}", category="latency")
     add("valid_finite_attempt_timings", len(attempts) > 0 and bad_timings == 0, f"bad_timings={bad_timings}", category="latency")
+    add(
+        "attempt_zero_failures",
+        len(attempts) > 0 and att_failures == 0 and att_timeouts == 0,
+        f"failures={att_failures}, timeouts={att_timeouts}",
+        category="latency",
+        kind="reliability",
+    )
 
     # Schedule correspondence check (when run_dir has schedules/session-*.json)
     sched_ok = True
@@ -951,19 +1007,32 @@ def evaluate_methodology(
         pss = _is_finite_number(m.get("tree_pss_mib"))
         if ov and (rss is None or pss is None or rss <= 0 or pss <= 0):
             bad_mem_vals += 1
-        if not ov and (rss is not None or pss is not None):
-            bad_mem_vals += 1
+        if not ov:
+            if rss is not None or pss is not None:
+                bad_mem_vals += 1
+            fc = str(m.get("failure_class") or "").strip()
+            if fc and fc != "ok":
+                fail_categories[fc] = fail_categories.get(fc, 0) + 1
     add(
         "memory_non_empty_all_sessions",
         len(memory_rows) > 0 and expected_sessions_set.issubset(mem_sessions) and mem_sched_ok,
         f"memory_samples={len(memory_rows)}, sessions={sorted(mem_sessions)}, schedule={mem_sched_detail}",
         category="memory",
+        kind="integrity",
+    )
+    add(
+        "memory_null_value_integrity",
+        len(memory_rows) > 0 and bad_mem_vals == 0,
+        f"memory_samples={len(memory_rows)}, bad_mem_vals={bad_mem_vals}",
+        category="memory",
+        kind="integrity",
     )
     add(
         "memory_overlap_integrity",
         len(memory_rows) > 0 and invalid_overlap == 0 and bad_mem_vals == 0,
         f"memory_samples={len(memory_rows)}, invalid_overlap={invalid_overlap}, bad_mem_vals={bad_mem_vals}",
         category="memory",
+        kind="reliability",
     )
 
     # 7. Throughput integrity & recalculation check
@@ -974,6 +1043,8 @@ def evaluate_methodology(
     tp_job_timing_errs = 0
     dup_tp_jobs = 0
     seen_tp_job_keys: set[tuple[str, str, str, str, str]] = set()
+    tp_job_failures = 0
+    tp_job_timeouts = 0
     jobs_by_wave: dict[tuple[str, str, str, str], list[dict[str, str]]] = {}
     for jb in tp_jobs:
         wk = (str(jb.get("session", "")), str(jb.get("concurrency", "")), str(jb.get("runtime", "")), str(jb.get("rep", "")))
@@ -982,6 +1053,15 @@ def evaluate_methodology(
             dup_tp_jobs += 1
         seen_tp_job_keys.add(jk)
         jobs_by_wave.setdefault(wk, []).append(jb)
+        jst = jb.get("status")
+        if jst == "fail":
+            tp_job_failures += 1
+            rsn = str(jb.get("reason") or "unknown")
+            fail_categories[rsn] = fail_categories.get(rsn, 0) + 1
+        elif jst == "timeout":
+            tp_job_timeouts += 1
+            rsn = str(jb.get("reason") or "timeout")
+            fail_categories[rsn] = fail_categories.get(rsn, 0) + 1
         s_ns = _is_finite_number(jb.get("start_ns"))
         e_ns = _is_finite_number(jb.get("end_ns"))
         el_ms = _is_finite_number(jb.get("elapsed_ms"))
@@ -1037,12 +1117,20 @@ def evaluate_methodology(
         len(tp_rows) > 0 and tp_math_errs == 0 and tp_job_timing_errs == 0 and dup_tp_jobs == 0,
         f"tp_math_errs={tp_math_errs}, tp_job_timing_errs={tp_job_timing_errs}, dup_tp_jobs={dup_tp_jobs}",
         category="throughput",
+        kind="integrity",
+    )
+    add(
+        "throughput_zero_failures",
+        len(tp_rows) > 0 and tp_job_failures == 0 and tp_job_timeouts == 0,
+        f"job_failures={tp_job_failures}, job_timeouts={tp_job_timeouts}",
+        category="throughput",
+        kind="reliability",
     )
 
     # 8. Cleanup / leftover check
     after = leftovers.get("after_recovery") if isinstance(leftovers, dict) else None
     if not isinstance(after, dict):
-        add("zero_leftovers_after_recovery", False, "missing leftovers.after_recovery")
+        add("zero_leftovers_after_recovery", False, "missing leftovers.after_recovery", kind="reliability")
     else:
         leftover_total = sum(len(v) for v in after.values() if isinstance(v, list))
         cleanup_errors = after.get("cleanup_errors", []) if isinstance(after.get("cleanup_errors"), list) else ["invalid"]
@@ -1050,20 +1138,39 @@ def evaluate_methodology(
             "zero_leftovers_after_recovery",
             leftover_total == 0 and len(cleanup_errors) == 0,
             f"after_recovery_leftovers={leftover_total}, cleanup_errors={len(cleanup_errors)}",
+            kind="reliability",
         )
 
     def _cat_verdict(cat: str) -> str:
         rel = [c for c in checks if c["category"] == cat]
         return "PASS" if (rel and all(c["status"] == "PASS" for c in rel)) else "FAIL"
 
-    overall = all(c["status"] == "PASS" for c in checks)
+    def _kind_verdict(kind: str) -> str:
+        rel = [c for c in checks if c["kind"] == kind]
+        return "PASS" if (rel and all(c["status"] == "PASS" for c in rel)) else "FAIL"
+
+    data_integrity = _kind_verdict("integrity")
+    execution_reliability = _kind_verdict("reliability")
+    overall = (data_integrity == "PASS") and (execution_reliability == "PASS")
     return {
         "overall": "PASS" if overall else "FAIL",
+        "data_integrity": data_integrity,
+        "execution_reliability": execution_reliability,
         "verdicts": {
             "latency": _cat_verdict("latency"),
             "memory": _cat_verdict("memory"),
             "throughput": _cat_verdict("throughput"),
+            "data_integrity": data_integrity,
+            "execution_reliability": execution_reliability,
             "overall": "PASS" if overall else "FAIL",
+        },
+        "failure_summary": {
+            "attempt_failures": att_failures,
+            "attempt_timeouts": att_timeouts,
+            "invalid_memory_waves": invalid_overlap,
+            "throughput_job_failures": tp_job_failures,
+            "throughput_job_timeouts": tp_job_timeouts,
+            "categories": dict(sorted(fail_categories.items())),
         },
         "checks": checks,
     }
@@ -1174,7 +1281,7 @@ def write_report_from_run_dir(run_dir: str) -> dict[str, Any]:
         f"# Silo {suite} Benchmark Report (Publication Harness)",
         "",
         f"- **Run ID:** `{os.path.basename(run_dir)}`",
-        f"- **Methodology Validation:** **`{validation['overall']}`** (latency=`{vmap.get('latency')}`, memory=`{vmap.get('memory')}`, throughput=`{vmap.get('throughput')}`)",
+        f"- **Methodology Validation:** **`{validation['overall']}`** (data_integrity=`{vmap.get('data_integrity')}`, execution_reliability=`{vmap.get('execution_reliability')}`, latency=`{vmap.get('latency')}`, memory=`{vmap.get('memory')}`, throughput=`{vmap.get('throughput')}`)",
         f"- **Timestamp (UTC):** `{meta.get('timestamp_utc')}`",
         f"- **Harness Git Revision:** `{meta.get('harness_git_revision')}` (dirty: `{meta.get('harness_dirty')}`)",
         f"- **Embedded Binary Revision:** `{meta.get('embedded_git_revision')}` (vcs.modified: `{meta.get('embedded_vcs_modified')}`)",
@@ -1182,15 +1289,15 @@ def write_report_from_run_dir(run_dir: str) -> dict[str, Any]:
         f"- **Compiler:** `{meta.get('compiler')}` | **Build flags:** `{', '.join(meta.get('build_flags', [])) or 'null'}`",
         f"- **Host:** `{meta.get('kernel')}` (`{meta.get('arch')}`), `{meta.get('cpu_model')}` ({meta.get('cpu_count')} vCPUs), `{meta.get('mem_total_gib')}` GiB RAM",
         f"- **Mode:** strict=`{meta.get('strict')}`, sessions=`{meta.get('sessions')}`, seeds=`{meta.get('seeds')}`, warmups=`{meta.get('warmup')}`, runs/session=`{meta.get('runs_per_session')}`",
-        f"- **Limits:** `{meta.get('limits', {}).get('memory_mib')}` MiB (`{meta.get('limits', {}).get('memory_bytes')}` B), `{meta.get('limits', {}).get('pids')}` PIDs, `{meta.get('limits', {}).get('cpus')}` CPU (`{meta.get('limits', {}).get('cpu_max')}`), network=`{meta.get('limits', {}).get('network')}`",
+        f"- **Limits:** Silo=`{meta.get('limits', {}).get('memory_mib')}` MiB (`{meta.get('limits', {}).get('memory_bytes')}` B), Guest VM=`{meta.get('limits', {}).get('guest_memory_mib', meta.get('limits', {}).get('memory_mib'))}` MiB, `{meta.get('limits', {}).get('pids')}` PIDs, `{meta.get('limits', {}).get('cpus')}` CPU (`{meta.get('limits', {}).get('cpu_max')}`), network=`{meta.get('limits', {}).get('network')}`",
         "",
         "## 1. Methodology Validation (PASS / FAIL)",
         "",
-        "| Check | Status | Detail |",
-        "| :--- | :--- | :--- |",
+        "| Check | Kind | Status | Detail |",
+        "| :--- | :--- | :--- | :--- |",
     ]
     for chk in validation["checks"]:
-        md.append(f"| `{chk['check']}` | **{chk['status']}** | {chk['detail']} |")
+        md.append(f"| `{chk['check']}` | `{chk.get('kind', 'integrity')}` | **{chk['status']}** | {chk['detail']} |")
 
     md.extend(["", "## 2. Engines, Pinned Image Identity & Effective Limits", ""])
     for eng, info in sorted(meta.get("engines", {}).items()):
@@ -1294,3 +1401,312 @@ def write_report_from_run_dir(run_dir: str) -> dict[str, Any]:
         f.write("\n".join(md))
 
     return validation
+
+
+M05_CONFIGS: list[dict[str, Any]] = [
+    {"id": "config-a-64m", "label": "Config A (Silo 64 MiB / QEMU 64 MiB)", "silo_mem_mib": 64, "guest_mem_mib": 64, "primary_candidate": False},
+    {"id": "config-b-96m", "label": "Config B (Silo 64 MiB / QEMU 96 MiB)", "silo_mem_mib": 64, "guest_mem_mib": 96, "primary_candidate": False},
+    {"id": "config-c-128m", "label": "Config C (Silo 64 MiB / QEMU 128 MiB — primary stability candidate)", "silo_mem_mib": 64, "guest_mem_mib": 128, "primary_candidate": True},
+]
+
+
+def _median_or_none(vals: list[float]) -> float | None:
+    if not vals:
+        return None
+    return round(statistics.median(vals), 3)
+
+
+def _find_latest_run_dir(config_dir: str) -> str | None:
+    runs_root = os.path.join(config_dir, "runs")
+    if not os.path.isdir(runs_root):
+        return None
+    cands = sorted(
+        os.path.join(runs_root, d)
+        for d in os.listdir(runs_root)
+        if os.path.isdir(os.path.join(runs_root, d))
+    )
+    return cands[-1] if cands else None
+
+
+def generate_m05_consolidated_report(base_dir: str) -> dict[str, Any]:
+    """Build consolidated M05 RAM sensitivity comparison across Configs A, B, and C."""
+    state_path = os.path.join(base_dir, "m05_state.json")
+    state: dict[str, Any] = {}
+    if os.path.isfile(state_path):
+        with open(state_path, "r") as f:
+            state = json.load(f)
+
+    manifest_path = os.path.join(base_dir, "artifact_manifest.json")
+    manifest: dict[str, Any] = {}
+    if os.path.isfile(manifest_path):
+        with open(manifest_path, "r") as f:
+            manifest = json.load(f)
+
+    entries: list[dict[str, Any]] = []
+    artifact_hashes_seen: dict[str, set[str]] = {
+        "kernel_sha256": set(),
+        "initrd_fast_sha256": set(),
+        "initrd_barrier_sha256": set(),
+        "busybox_sha256": set(),
+    }
+    binary_hashes_seen: set[str] = set()
+    csv_rows: list[dict[str, Any]] = []
+
+    for cfg in M05_CONFIGS:
+        cid = cfg["id"]
+        st_cfg = (state.get("configs") or {}).get(cid, {})
+        rdir = st_cfg.get("run_dir")
+        if rdir and not os.path.isdir(rdir):
+            # Support relative path if repo moved between machines
+            cand = os.path.join(base_dir, cid, "runs", os.path.basename(rdir))
+            if os.path.isdir(cand):
+                rdir = cand
+        if not rdir:
+            rdir = _find_latest_run_dir(os.path.join(base_dir, cid))
+
+        entry: dict[str, Any] = {
+            **cfg,
+            "status": st_cfg.get("status", "missing" if not rdir else "completed"),
+            "run_dir": os.path.relpath(rdir, base_dir) if rdir else None,
+            "data_integrity": "FAIL",
+            "execution_reliability": "FAIL",
+            "overall": "FAIL",
+            "latency": [],
+            "memory": [],
+            "throughput": [],
+            "failure_categories": {},
+            "leftovers_after": None,
+            "cleanup_errors": None,
+            "binary_sha256": None,
+        }
+        if rdir and os.path.isfile(os.path.join(rdir, "metadata.json")):
+            with open(os.path.join(rdir, "metadata.json"), "r") as mf:
+                meta = json.load(mf)
+            entry["binary_sha256"] = meta.get("binary_sha256")
+            if meta.get("binary_sha256"):
+                binary_hashes_seen.add(str(meta["binary_sha256"]))
+            qa = meta.get("qemu_artifacts") or {}
+            for hk in artifact_hashes_seen:
+                if qa.get(hk):
+                    artifact_hashes_seen[hk].add(str(qa[hk]))
+
+            val_path = os.path.join(rdir, "validation.json")
+            if os.path.isfile(val_path):
+                with open(val_path, "r") as vf:
+                    val = json.load(vf)
+                vmap = val.get("verdicts") or {}
+                entry["data_integrity"] = val.get("data_integrity") or vmap.get("data_integrity", "FAIL")
+                entry["execution_reliability"] = val.get("execution_reliability") or vmap.get("execution_reliability", "FAIL")
+                entry["overall"] = val.get("overall", "FAIL")
+                entry["failure_categories"] = dict((val.get("failure_summary") or {}).get("categories") or {})
+
+            lo_path = os.path.join(rdir, "leftovers.json")
+            if os.path.isfile(lo_path):
+                with open(lo_path, "r") as lf:
+                    lo = json.load(lf)
+                aft = lo.get("after_recovery") or {}
+                entry["leftovers_after"] = sum(len(v) for v in aft.values() if isinstance(v, list))
+                entry["cleanup_errors"] = len(aft.get("cleanup_errors") or [])
+
+            for row in _read_csv_if_exists(os.path.join(rdir, "summary.csv")):
+                if row.get("scope") == "aggregate":
+                    entry["latency"].append(row)
+                    csv_rows.append({
+                        "config_id": cid,
+                        "guest_mem_mib": cfg["guest_mem_mib"],
+                        "primary_candidate": cfg["primary_candidate"],
+                        "section": "latency",
+                        "workload_or_runtime": row.get("workload"),
+                        "metric": row.get("metric"),
+                        "concurrency": 1,
+                        "attempts_or_waves": row.get("attempts"),
+                        "ok_or_verified": row.get("valid_ok"),
+                        "failures": row.get("failures"),
+                        "timeouts": row.get("timeouts"),
+                        "p50_or_rss_or_jps": row.get("p50_ms"),
+                        "p95_or_pss": row.get("p95_ms"),
+                    })
+
+            mem_grp: dict[tuple[str, int], list[dict[str, str]]] = {}
+            for row in _read_csv_if_exists(os.path.join(rdir, "memory.csv")):
+                try:
+                    cval = int(row.get("concurrency") or 0)
+                except ValueError:
+                    continue
+                mem_grp.setdefault((row.get("runtime", ""), cval), []).append(row)
+            for (rt, cval), rows in sorted(mem_grp.items()):
+                valid_rss = [v for r in rows if str(r.get("verified_overlap", "")).lower() == "true" and (v := _is_finite_number(r.get("tree_rss_mib"))) is not None]
+                valid_pss = [v for r in rows if str(r.get("verified_overlap", "")).lower() == "true" and (v := _is_finite_number(r.get("tree_pss_mib"))) is not None]
+                rec = {
+                    "runtime": rt,
+                    "concurrency": cval,
+                    "total_waves": len(rows),
+                    "verified_waves": len(valid_rss),
+                    "invalid_waves": len(rows) - len(valid_rss),
+                    "rss_median_mib": _median_or_none(valid_rss),
+                    "pss_median_mib": _median_or_none(valid_pss),
+                }
+                entry["memory"].append(rec)
+                csv_rows.append({
+                    "config_id": cid,
+                    "guest_mem_mib": cfg["guest_mem_mib"],
+                    "primary_candidate": cfg["primary_candidate"],
+                    "section": "memory",
+                    "workload_or_runtime": rt,
+                    "metric": "tree_rss_pss_mib",
+                    "concurrency": cval,
+                    "attempts_or_waves": len(rows),
+                    "ok_or_verified": len(valid_rss),
+                    "failures": len(rows) - len(valid_rss),
+                    "timeouts": 0,
+                    "p50_or_rss_or_jps": fmt_csv(rec["rss_median_mib"]),
+                    "p95_or_pss": fmt_csv(rec["pss_median_mib"]),
+                })
+
+            tp_grp: dict[tuple[str, int], list[dict[str, str]]] = {}
+            for row in _read_csv_if_exists(os.path.join(rdir, "throughput.csv")):
+                try:
+                    cval = int(row.get("concurrency") or 0)
+                except ValueError:
+                    continue
+                tp_grp.setdefault((row.get("runtime", ""), cval), []).append(row)
+            for (rt, cval), rows in sorted(tp_grp.items()):
+                jps_vals = [v for r in rows if (v := _is_finite_number(r.get("jobs_per_sec"))) is not None]
+                fa_sum = sum(int(r.get("failures") or 0) for r in rows if str(r.get("failures") or "").isdigit())
+                to_sum = sum(int(r.get("timeouts") or 0) for r in rows if str(r.get("timeouts") or "").isdigit())
+                att_sum = sum(int(r.get("attempts") or 0) for r in rows if str(r.get("attempts") or "").isdigit())
+                ok_sum = sum(int(r.get("successes") or 0) for r in rows if str(r.get("successes") or "").isdigit())
+                rec = {
+                    "runtime": rt,
+                    "concurrency": cval,
+                    "waves": len(rows),
+                    "job_attempts": att_sum,
+                    "job_successes": ok_sum,
+                    "job_failures": fa_sum,
+                    "job_timeouts": to_sum,
+                    "jps_median": _median_or_none(jps_vals),
+                }
+                entry["throughput"].append(rec)
+                csv_rows.append({
+                    "config_id": cid,
+                    "guest_mem_mib": cfg["guest_mem_mib"],
+                    "primary_candidate": cfg["primary_candidate"],
+                    "section": "throughput",
+                    "workload_or_runtime": rt,
+                    "metric": "jobs_per_sec",
+                    "concurrency": cval,
+                    "attempts_or_waves": att_sum,
+                    "ok_or_verified": ok_sum,
+                    "failures": fa_sum,
+                    "timeouts": to_sum,
+                    "p50_or_rss_or_jps": fmt_csv(rec["jps_median"]),
+                    "p95_or_pss": "null",
+                })
+
+        entries.append(entry)
+
+    artifact_parity_ok = all(len(v) <= 1 for v in artifact_hashes_seen.values()) and len(binary_hashes_seen) <= 1
+    consolidated = {
+        "generated_utc": utc_now(),
+        "primary_stability_candidate": "config-c-128m",
+        "artifact_manifest": manifest,
+        "artifact_parity_ok": artifact_parity_ok,
+        "artifact_hashes_seen": {k: sorted(v) for k, v in artifact_hashes_seen.items()},
+        "binary_hashes_seen": sorted(binary_hashes_seen),
+        "configs": entries,
+    }
+
+    os.makedirs(base_dir, exist_ok=True)
+    with open(os.path.join(base_dir, "consolidated_summary.json"), "w") as f:
+        json.dump(consolidated, f, indent=2)
+
+    fields = [
+        "config_id", "guest_mem_mib", "primary_candidate", "section",
+        "workload_or_runtime", "metric", "concurrency", "attempts_or_waves",
+        "ok_or_verified", "failures", "timeouts", "p50_or_rss_or_jps", "p95_or_pss",
+    ]
+    with open(os.path.join(base_dir, "consolidated_summary.csv"), "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=fields)
+        w.writeheader()
+        for r in csv_rows:
+            w.writerow(r)
+
+    md: list[str] = [
+        "# M05 KVM Guest RAM Sensitivity Report (Consolidated)",
+        "",
+        f"- **Generated (UTC):** `{consolidated['generated_utc']}`",
+        "- **Predeclared Primary Stability Candidate:** **`config-c-128m`** (Silo 64 MiB cgroup, QEMU 128 MiB guest RAM)",
+        f"- **Shared Artifact & Binary Parity:** **`{'PASS' if artifact_parity_ok else 'FAIL'}`**",
+        f"- **Binary SHA-256(s):** `{', '.join(sorted(binary_hashes_seen)) or 'none'}`",
+        "",
+        "## 1. Configuration Verdicts",
+        "",
+        "| Config | Silo Limit | Guest RAM | Candidate | Status | Data Integrity | Execution Reliability | Overall | Leftovers | Cleanup Errors | Failure Categories |",
+        "| :--- | ---: | ---: | :--- | :--- | :--- | :--- | :--- | ---: | ---: | :--- |",
+    ]
+    for e in entries:
+        fc_txt = ", ".join(f"{k}={v}" for k, v in sorted(e["failure_categories"].items())) or "none"
+        cand_txt = "Primary" if e["primary_candidate"] else "Comparison"
+        md.append(
+            f"| `{e['id']}` | {e['silo_mem_mib']} MiB | {e['guest_mem_mib']} MiB | {cand_txt} | `{e['status']}` | "
+            f"**{e['data_integrity']}** | **{e['execution_reliability']}** | **{e['overall']}** | "
+            f"{fmt_md(e['leftovers_after'], 0)} | {fmt_md(e['cleanup_errors'], 0)} | {fc_txt} |"
+        )
+
+    md.extend([
+        "",
+        "## 2. Sequential Latency Comparison (`boot_to_ready` and `full_exit`, valid successes only)",
+        "",
+        "| Config | Guest RAM | Workload | Metric | OK / Attempts | Fail | Timeout | Fail % | P50 (ms) | P95 (ms) |",
+        "| :--- | ---: | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ])
+    for e in entries:
+        for r in e["latency"]:
+            md.append(
+                f"| `{e['id']}` | {e['guest_mem_mib']} MiB | `{r.get('workload')}` | `{r.get('metric')}` | "
+                f"{r.get('valid_ok')}/{r.get('attempts')} | {r.get('failures')} | {r.get('timeouts')} | "
+                f"{fmt_md(r.get('failure_rate_pct'), 2, '%')} | {fmt_md(r.get('p50_ms'))} | {fmt_md(r.get('p95_ms'))} |"
+            )
+
+    md.extend([
+        "",
+        "## 3. Synchronized Concurrent Memory (Verified Waves Only)",
+        "",
+        "| Config | Guest RAM | Runtime | Concurrency | Verified / Total | Invalid | Median `VmRSS` (MiB) | Median `Pss` (MiB) |",
+        "| :--- | ---: | :--- | ---: | ---: | ---: | ---: | ---: |",
+    ])
+    for e in entries:
+        for m in e["memory"]:
+            md.append(
+                f"| `{e['id']}` | {e['guest_mem_mib']} MiB | `{m['runtime']}` | {m['concurrency']} | "
+                f"{m['verified_waves']}/{m['total_waves']} | {m['invalid_waves']} | "
+                f"{fmt_md(m['rss_median_mib'], 2)} | {fmt_md(m['pss_median_mib'], 2)} |"
+            )
+
+    md.extend([
+        "",
+        "## 4. Throughput Comparison (Completed Jobs / Elapsed Seconds)",
+        "",
+        "| Config | Guest RAM | Runtime | Concurrency | OK / Attempts | Fail | Timeout | Median Jobs/sec |",
+        "| :--- | ---: | :--- | ---: | ---: | ---: | ---: | ---: |",
+    ])
+    for e in entries:
+        for t in e["throughput"]:
+            md.append(
+                f"| `{e['id']}` | {e['guest_mem_mib']} MiB | `{t['runtime']}` | {t['concurrency']} | "
+                f"{t['job_successes']}/{t['job_attempts']} | {t['job_failures']} | {t['job_timeouts']} | "
+                f"{fmt_md(t['jps_median'], 2)} |"
+            )
+
+    md.extend([
+        "",
+        "## 5. Artifact Hash Parity",
+        "",
+    ])
+    for hk, vals in sorted(artifact_hashes_seen.items()):
+        md.append(f"- `{hk}`: `{', '.join(sorted(vals)) or 'none'}`")
+
+    with open(os.path.join(base_dir, "consolidated_report.md"), "w") as f:
+        f.write("\n".join(md) + "\n")
+
+    return consolidated

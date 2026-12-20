@@ -197,6 +197,93 @@ class TestStrictValidation(unittest.TestCase):
         self.assertEqual(bd.bl.classify_kvm_failure(0, False, b"", b""), "premature_exit")
         self.assertEqual(bd.bl.classify_kvm_failure(0, False, b"booting...\n", b""), "missing_marker")
         self.assertEqual(bd.bl.classify_kvm_failure(0, False, b"boot\r\nBENCH_READY\r\n", b""), "ok")
+        # M05: guest_memory_panic MUST beat comm_error, exit_code=0, and prior BENCH_READY
+        panic_log = b"BENCH_READY\r\n[0.402] Kernel panic - not syncing: System is deadlocked on memory\r\n"
+        self.assertEqual(
+            bd.bl.classify_kvm_failure(0, False, panic_log, b"", comm_error="BrokenPipeError"),
+            "guest_memory_panic",
+        )
+        self.assertTrue(bd.bl.has_guest_panic(panic_log, b""))
+        self.assertFalse(bd.bl.has_guest_panic(b"BENCH_READY\r\nBENCH_RELEASED\r\n", b""))
+        # M05: missing BENCH_RELEASED ack rejected when released_marker is required
+        self.assertEqual(
+            bd.bl.classify_kvm_failure(0, False, b"BENCH_READY\r\n", b"", None, "BENCH_READY", "BENCH_RELEASED", None),
+            "missing_release_ack",
+        )
+        self.assertEqual(
+            bd.bl.classify_kvm_failure(0, False, b"BENCH_READY\r\nBENCH_RELEASED\r\n", b"", None, "BENCH_READY", "BENCH_RELEASED", 12345),
+            "ok",
+        )
+
+    def test_guest_mem_mib_decoupling_and_artifact_hashes(self) -> None:
+        p = bd.build_parser()
+        ns_default = p.parse_args(["kvm", "--mem-mib", "64"])
+        self.assertIsNone(ns_default.guest_mem_mib)
+        self.assertEqual(bd.effective_guest_mem_mib(ns_default), 64)
+
+        ns_decoupled = p.parse_args(["kvm", "--mem-mib", "64", "--guest-mem-mib", "128", "--config-id", "config-c-128m", "--primary-candidate"])
+        self.assertEqual(ns_decoupled.mem_mib, 64)
+        self.assertEqual(bd.effective_guest_mem_mib(ns_decoupled), 128)
+        self.assertEqual(ns_decoupled.config_id, "config-c-128m")
+        self.assertTrue(ns_decoupled.primary_candidate)
+
+        ok, _ = bd.verify_kvm_artifact_hashes({"kernel_sha256": "aaa"}, {"kernel_sha256": "AAA"})
+        self.assertTrue(ok)
+        ok_bad, msg = bd.verify_kvm_artifact_hashes({"kernel_sha256": "aaa"}, {"kernel_sha256": "bbb"})
+        self.assertFalse(ok_bad)
+        self.assertIn("expected bbb, got aaa", msg)
+
+    def test_data_integrity_vs_execution_reliability_and_m05_report(self) -> None:
+        with tempfile.TemporaryDirectory() as base:
+            cfg_a = os.path.join(base, "config-a-64m", "runs", "kvm-a")
+            cfg_b = os.path.join(base, "config-b-96m", "runs", "kvm-b")
+            cfg_c = os.path.join(base, "config-c-128m", "runs", "kvm-c")
+            for pth in (cfg_a, cfg_b, cfg_c):
+                self._write_valid_run_dir(pth)
+
+            # Inject authentic guest_memory_panic failure & invalid null memory wave into Config A
+            with open(os.path.join(cfg_a, "attempts.csv"), "w", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["session", "order", "phase_group", "workload", "is_principal", "attempt", "status", "exit_code", "total_ms", "reason", "diag"])
+                w.writerow([1, 1, "cached_cli", "silo_alpine_echo", "true", 1, "ok", 0, 100.0, "", ""])
+                w.writerow([1, 2, "cached_cli", "silo_alpine_echo", "true", 2, "fail", 0, 840.0, "guest_memory_panic", "diagnostics/p.log"])
+            with open(os.path.join(cfg_a, "memory.csv"), "w", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["session", "concurrency", "runtime", "rep", "verified_overlap", "tree_rss_mib", "tree_pss_mib", "cgroup_sum_kib", "memavail_drop_mib", "failure_class", "note"])
+                w.writerow([1, 2, "silo", 1, "false", "null", "null", "null", "null", "guest_memory_panic", "guest_memory_panic;failed_jobs=1"])
+
+            val_a = bl.write_report_from_run_dir(cfg_a)
+            self.assertEqual(val_a["data_integrity"], "PASS")
+            self.assertEqual(val_a["execution_reliability"], "FAIL")
+            self.assertEqual(val_a["overall"], "FAIL")
+            self.assertEqual(val_a["failure_summary"]["categories"]["guest_memory_panic"], 2)
+
+            bl.write_report_from_run_dir(cfg_b)
+            bl.write_report_from_run_dir(cfg_c)
+
+            with open(os.path.join(base, "m05_state.json"), "w") as sf:
+                json.dump({
+                    "primary_stability_candidate": "config-c-128m",
+                    "configs": {
+                        "config-a-64m": {"status": "completed", "run_dir": cfg_a},
+                        "config-b-96m": {"status": "completed", "run_dir": cfg_b},
+                        "config-c-128m": {"status": "completed", "run_dir": cfg_c},
+                    },
+                }, sf)
+
+            cons = bl.generate_m05_consolidated_report(base)
+            self.assertTrue(cons["artifact_parity_ok"])
+            self.assertEqual(cons["primary_stability_candidate"], "config-c-128m")
+            by_id = {c["id"]: c for c in cons["configs"]}
+            self.assertEqual(by_id["config-a-64m"]["data_integrity"], "PASS")
+            self.assertEqual(by_id["config-a-64m"]["execution_reliability"], "FAIL")
+            self.assertEqual(by_id["config-a-64m"]["overall"], "FAIL")
+            self.assertEqual(by_id["config-c-128m"]["overall"], "PASS")
+            self.assertTrue(by_id["config-c-128m"]["primary_candidate"])
+            self.assertTrue(os.path.isfile(os.path.join(base, "consolidated_report.md")))
+            self.assertTrue(os.path.isfile(os.path.join(base, "consolidated_summary.csv")))
+            self.assertTrue(os.path.isfile(os.path.join(base, "consolidated_summary.json")))
+            self.assertEqual(bd.main(["m05-report", base]), 0)
 
     def test_barrier_job_premature_exit_wakes_immediately_and_captures_trailing(self) -> None:
         jb = bd.BarrierJob([sys.executable, "-c", "import sys; sys.stdout.write('oops'); sys.stderr.write('err'); sys.exit(0)"], None)
@@ -324,7 +411,16 @@ class TestStrictValidation(unittest.TestCase):
             self._write_valid_run_dir(rdir)
             val = bl.write_report_from_run_dir(rdir)
             self.assertEqual(val["overall"], "PASS")
-            self.assertEqual(val["verdicts"], {"latency": "PASS", "memory": "PASS", "throughput": "PASS", "overall": "PASS"})
+            self.assertEqual(val["data_integrity"], "PASS")
+            self.assertEqual(val["execution_reliability"], "PASS")
+            self.assertEqual(val["verdicts"], {
+                "latency": "PASS",
+                "memory": "PASS",
+                "throughput": "PASS",
+                "data_integrity": "PASS",
+                "execution_reliability": "PASS",
+                "overall": "PASS",
+            })
             self.assertEqual(bd.main(["regen", rdir, "--strict"]), 0)
 
     def test_metadata_only_dataset_fails_and_regen_strict_exits_nonzero(self) -> None:
