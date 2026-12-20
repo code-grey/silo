@@ -68,6 +68,8 @@ type monModel struct {
 	cpuHistory          map[int][]float64
 	memHistory          map[int][]float64
 	hostPrevCPU         cpuSample
+	events              []CrashReport             // non-crash endings
+	starts              map[string]ContainerState // containers seen running, for the trace
 	hostCPUPct          float64
 	hostCPUHist         []float64
 	ctrMemHist          []float64 // MB used by all containers together
@@ -270,7 +272,9 @@ func (m *monModel) refreshTelemetry() {
 
 	m.syncSelection()
 	// Endings that are not crashes blink too, but stay out of the crash feed.
-	m.noteCrashes(append(append([]CrashReport{}, m.crashes...), collectExitEvents()...))
+	m.events = collectExitEvents()
+	m.noteStarts()
+	m.noteCrashes(append(append([]CrashReport{}, m.crashes...), m.events...))
 	if m.crashIdx >= len(m.crashes) {
 		m.crashIdx = maxInt(0, len(m.crashes)-1)
 	}

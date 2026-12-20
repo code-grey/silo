@@ -22,6 +22,14 @@ func colored(color, s string) string {
 	return lipgloss.NewStyle().Foreground(lipgloss.Color(color)).Render(s)
 }
 
+// sidebarHeader is a filled bar across the sidebar, so sections stand apart.
+func sidebarHeader(title string) string {
+	return lipgloss.NewStyle().
+		Bold(true).Foreground(lipgloss.Color("16")).Background(lipgloss.Color("86")).
+		Width(sidebarWidth-4).Padding(0, 1).
+		Render(title)
+}
+
 // fitPane clips lines to the pane's inner size so content never wraps or overflows.
 func fitPane(style lipgloss.Style, lines []string, width, height int) string {
 	if len(lines) > height-2 {
@@ -127,13 +135,13 @@ func (m *monModel) renderSidebar(width, height int) string {
 		pids += c.PIDsCurrent
 	}
 	lines := []string{
-		colored("86", "AT A GLANCE"),
+		sidebarHeader("AT A GLANCE"),
 		fmt.Sprintf("Running  %d   Paused  %d", len(m.containers)-paused, paused),
 		fmt.Sprintf("Memory   %s", formatBytes(mem)),
 		fmt.Sprintf("Procs    %d", pids),
 		fmt.Sprintf("Session  %.0f%% of CPU", m.hostCPUPct/cpuCores(0)),
 		"",
-		colored("86", "FAILURES (last 12)"),
+		sidebarHeader("FAILURES (last 12)"),
 	}
 	if tally := crashTally(m.crashes); len(tally) > 0 {
 		lines = append(lines, tally...)
@@ -148,7 +156,7 @@ func (m *monModel) renderSidebar(width, height int) string {
 			ratio = float64(c.MemCurrent) / float64(c.MemMax)
 		}
 		lines = append(lines, "",
-			colored("86", "SELECTED"),
+			sidebarHeader("SELECTED"),
 			fmt.Sprintf("#%d %s", c.State.PID, c.State.Image),
 			"CPU "+coresText(m.cpuPercent[c.State.PID], cpuCores(c.State.CPUsLimit)),
 			"RAM "+renderProgressBar(ratio, 16, ratioColor(ratio)),
@@ -158,17 +166,25 @@ func (m *monModel) renderSidebar(width, height int) string {
 		sort.SliceStable(busy, func(i, j int) bool {
 			return m.cpuPercent[busy[i].State.PID] > m.cpuPercent[busy[j].State.PID]
 		})
-		lines = append(lines, "", colored("86", "BUSIEST"))
+		lines = append(lines, "", sidebarHeader("BUSIEST"))
 		for _, b := range busy[:minInt(len(busy), 3)] {
 			lines = append(lines, fmt.Sprintf("#%d %-7s %3.0f%%", b.State.PID, truncateRunes(b.State.Image, 7), m.cpuPercent[b.State.PID]))
 		}
 	}
 
 	lines = append(lines, "",
-		colored("86", "HOST"),
+		sidebarHeader("HOST"),
 		m.host.Mode+" mode",
 		fmt.Sprintf("Images %d (%s)", m.host.Images, formatBytes(m.host.ImgBytes)),
 	)
+	// The trace takes whatever height is left after the borders, gap, rule and title.
+	// Each entry needs two rows: a blank and the entry.
+	if trace := m.traceLines((height - len(lines) - 5) / 2); len(trace) > 0 {
+		lines = append(lines, "", colored("239", strings.Repeat("─", width-4)), sidebarHeader("RUNTIME TRACE"))
+		for _, entry := range trace {
+			lines = append(lines, "", entry)
+		}
+	}
 	style := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("239")).Padding(0, 1)
 	return fitPane(style, lines, width, height)
 }
