@@ -1084,17 +1084,16 @@ func (m *monModel) View() tea.View {
 			case "CACHE":
 				tagStyled = cacheStyle.Render("[IMG]")
 			}
-			icon := "  "
+			icon, size := "📄", formatBytes(ent.Size)
 			nameDisplay := ent.Name
 			if ent.IsDir {
-				icon = "📁"
+				// A folder's own size is just its name listing (usually 4 KB), so hide it.
+				icon, size = "📁", ""
 				nameDisplay += "/"
-			} else {
-				icon = "📄"
 			}
 			row := fmt.Sprintf("%s%s %s %-*s %8s",
 				cur, tagStyled, icon, maxInt(10, midLeftW-28),
-				truncateRunes(nameDisplay, maxInt(10, midLeftW-28)), formatBytes(ent.Size))
+				truncateRunes(nameDisplay, maxInt(10, midLeftW-28)), size)
 			fsLines = append(fsLines, lipgloss.NewStyle().MaxWidth(midLeftW-4).Render(row))
 		}
 	}
