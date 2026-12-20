@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 
@@ -130,7 +131,7 @@ func (m *monModel) renderSidebar(width, height int) string {
 		fmt.Sprintf("Running  %d   Paused  %d", len(m.containers)-paused, paused),
 		fmt.Sprintf("Memory   %s", formatBytes(mem)),
 		fmt.Sprintf("Procs    %d", pids),
-		fmt.Sprintf("Slice    %.0f%% CPU", m.hostCPUPct),
+		fmt.Sprintf("Session  %.0f%% of CPU", m.hostCPUPct/cpuCores(0)),
 		"",
 		colored("86", "FAILURES (last 12)"),
 	}
@@ -149,7 +150,7 @@ func (m *monModel) renderSidebar(width, height int) string {
 		lines = append(lines, "",
 			colored("86", "SELECTED"),
 			fmt.Sprintf("#%d %s", c.State.PID, c.State.Image),
-			fmt.Sprintf("CPU %.0f%%", m.cpuPercent[c.State.PID]),
+			"CPU "+coresText(m.cpuPercent[c.State.PID], cpuCores(c.State.CPUsLimit)),
 			"RAM "+renderProgressBar(ratio, 16, ratioColor(ratio)),
 		)
 
@@ -225,15 +226,13 @@ func (m *monModel) widgetLines(tab, width, rows int) []string {
 		}
 
 	case focusResources:
-		cpu, mem, hist := m.hostCPUPct/100, 0.0, m.hostCPUHist
+		maxCPU := 100 * cpuCores(0)
+		cpu, mem, hist := m.hostCPUPct/maxCPU, 0.0, m.hostCPUHist
 		label := "containers " + formatBytes(m.containerMemory())
 		if selected {
 			c := m.containers[m.selectedIdx]
-			scale := 100.0
-			if c.State.CPUsLimit > 0 {
-				scale *= c.State.CPUsLimit
-			}
-			cpu = m.cpuPercent[c.State.PID] / scale
+			maxCPU = 100 * cpuCores(c.State.CPUsLimit)
+			cpu = math.Min(1, m.cpuPercent[c.State.PID]/maxCPU)
 			if c.MemMax > 0 {
 				mem = float64(c.MemCurrent) / float64(c.MemMax)
 			}
@@ -242,10 +241,6 @@ func (m *monModel) widgetLines(tab, width, rows int) []string {
 		}
 		barW := width - 6
 		lines = append(lines, label, "CPU "+renderProgressBar(cpu, barW, ratioColor(cpu)))
-		maxCPU := 100.0
-		if selected && m.containers[m.selectedIdx].State.CPUsLimit > 0 {
-			maxCPU *= m.containers[m.selectedIdx].State.CPUsLimit
-		}
 		if selected {
 			lines = append(lines, "RAM "+renderProgressBar(mem, barW, ratioColor(mem)))
 		}

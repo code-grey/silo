@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"math"
+	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -27,12 +29,12 @@ func (m *monModel) resourceLines(width, height int) []string {
 	if c.MemMax > 0 {
 		memRatio = float64(c.MemCurrent) / float64(c.MemMax)
 	}
-	cpuLimit, cpuNote := 1.0, "of one CPU core (no CPU limit set)"
+	cores := cpuCores(c.State.CPUsLimit)
+	cpuScale := cores * 100 // 100% of one core per core allowed
+	cpuNote := coresText(m.cpuPercent[c.State.PID], cores) + " (no CPU limit set)"
 	if c.State.CPUsLimit > 0 {
-		cpuLimit = c.State.CPUsLimit
-		cpuNote = fmt.Sprintf("of its limit of %.2g core(s), slowed %d times", cpuLimit, c.CPUThrottled)
+		cpuNote = fmt.Sprintf("%s (its limit), slowed %d times", coresText(m.cpuPercent[c.State.PID], cores), c.CPUThrottled)
 	}
-	cpuScale := cpuLimit * 100
 	pidsRatio := 0.0
 	if c.PIDsMax > 0 {
 		pidsRatio = float64(c.PIDsCurrent) / float64(c.PIDsMax)
@@ -43,7 +45,7 @@ func (m *monModel) resourceLines(width, height int) []string {
 		bar("MEMORY", memRatio),
 		colored("244", fmt.Sprintf("  %s used of %s allowed, peak %s", formatBytes(c.MemCurrent), formatBytes(c.MemMax), formatBytes(c.MemPeak))),
 		m.cacheLine(),
-		bar("CPU", m.cpuPercent[c.State.PID]/cpuScale),
+		bar("CPU", math.Min(1, m.cpuPercent[c.State.PID]/cpuScale)),
 		colored("244", "  "+cpuNote),
 		bar("PROCESSES", pidsRatio),
 		colored("244", fmt.Sprintf("  %d running of %s allowed", c.PIDsCurrent, c.State.PIDsLimit)),
@@ -51,11 +53,26 @@ func (m *monModel) resourceLines(width, height int) []string {
 	}
 
 	lines = append(lines, chartBlock(chartW,
-		chart{"CPU % of limit", renderBrailleChart(m.cpuHistory[c.State.PID], chartW, chartH, cpuScale, ""), 100, "%"},
+		chart{"CPU % of allowed", renderBrailleChart(m.cpuHistory[c.State.PID], chartW, chartH, cpuScale, ""), 100, "%"},
 		chart{"Memory % of limit", renderBrailleChart(m.memHistory[c.State.PID], chartW, chartH, 100, ""), 100, "%"})...)
 
 	seg, _ := renderSegmentedMemBar(c.MemAnon, c.MemFile, c.MemKernel, c.MemMax, mixW)
 	return append(lines, memoryMix(seg, c.MemAnon, c.MemFile, c.MemKernel, "free")...)
+}
+
+// cpuCores is how many cores a container may use: its --cpus limit, else all of them.
+func cpuCores(limit float64) float64 {
+	all := float64(runtime.NumCPU())
+	if limit > 0 && limit < all {
+		return limit
+	}
+	return all
+}
+
+// coresText turns a "percent of one core" reading into "3.9 of 4 cores".
+func coresText(percent, cores float64) string {
+	trim := func(v float64) string { return strconv.FormatFloat(math.Round(v*100)/100, 'f', -1, 64) }
+	return trim(math.Min(percent/100, cores)) + " of " + trim(cores) + " cores"
 }
 
 // containerMemory is the memory in use by all running containers.
@@ -82,11 +99,11 @@ func (m *monModel) idleResourceLines(chartW, chartH int) []string {
 		colored("39", "NO CONTAINERS RUNNING"),
 		fmt.Sprintf("CONTAINER MEMORY  %s", formatBytes(m.containerMemory())),
 		m.cacheLine(),
-		fmt.Sprintf("CPU       %.1f%% of one core (your whole session)", m.hostCPUPct),
+		fmt.Sprintf("CPU       %s (your whole session)", coresText(m.hostCPUPct, cpuCores(0))),
 		"",
 	}
 	return append(lines, chartBlock(chartW,
-		chart{"CPU % of 1 core", renderBrailleChart(m.hostCPUHist, chartW, chartH, 100, "42"), 100, "%"},
+		chart{"CPU % of all cores", renderBrailleChart(m.hostCPUHist, chartW, chartH, 100*cpuCores(0), "42"), 100, "%"},
 		chart{"Container MB", renderBrailleChart(m.ctrMemHist, chartW, chartH, ramScale, "45"), ramScale, "M"})...)
 }
 

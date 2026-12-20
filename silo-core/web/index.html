@@ -2243,10 +2243,19 @@ const ENDING_LABELS = {
 };
 const TRACE_ROWS = 12;
 const startsSeen = new Map();
+// Each filter name carries the colour its entries have in the trace.
+const filterColor = v =>
+  v === "STARTED" ? "var(--lime)" : v === "MANUAL_KILL" ? "var(--fail)" : ENDING_COLORS[v] || "var(--text)";
+$("traceFilter").options[0].style.color = "var(--text)";
 for (const [value, label] of [["STARTED", "Started"], ...Object.entries(ENDING_LABELS)]) {
-  $("traceFilter").add(new Option(label, value));
+  const opt = new Option(`● ${label}`, value);
+  opt.style.color = filterColor(value);
+  $("traceFilter").add(opt);
 }
-$("traceFilter").addEventListener("change", () => renderSnapshot(lastSnap, false));
+$("traceFilter").addEventListener("change", e => {
+  e.target.style.color = filterColor(e.target.value);
+  renderSnapshot(lastSnap, false);
+});
 const killedHere = new Set(); // already flashed by the Kill button
 let seenEndings = null;       // null until the first snapshot, so history never blinks
 const pulseQueue = [];
@@ -2389,12 +2398,18 @@ function renderSnapshot(snap, pushSample = true) {
       const elapsedUsec = Math.max(100000, (nowMs - prevTs) * 1000);
       const cpuDeltaUs = Math.max(0, (c.CPUUsageUsec || 0) - prevCPU);
       const throttledNow = (c.CPUThrottled || 0) > prevThr;
-      const cpuRate = Math.min(1, cpuDeltaUs / elapsedUsec);
+      // Full scale is what the container may use: its --cpus limit, else every core.
+      const hostCores = Math.max(1, Number(h.host_cpus || 1));
+      const cores = Math.min(Number(c.State.cpus_limit) || hostCores, hostCores);
+      const used = Math.min(cores, cpuDeltaUs / elapsedUsec);
+      const cpuRate = used / cores;
+      const cpuText = `${+used.toFixed(2)} of ${+cores.toFixed(2)} cores`;
       prevCPUMap.set(pid, c.CPUUsageUsec || 0);
       prevThrottleMap.set(pid, c.CPUThrottled || 0);
       prevSampleTsMap.set(pid, nowMs);
       latestMetaMap.set(pid, {
         cpuRate,
+        cpuText,
         throttledNow,
         healthMode: classifyContainerHealth(c, throttledNow),
       });
@@ -2523,13 +2538,13 @@ function renderSnapshot(snap, pushSample = true) {
       setTxt(existingHero.querySelector('[data-h="memPct"]'), `${memPct}%`);
       setTxt(existingHero.querySelector('[data-h="memSub"]'), `${fmtBytes(heroItem.MemCurrent)} / ${fmtBytes(heroItem.MemMax)}`);
       setTxt(existingHero.querySelector('[data-h="cpuMs"]'), cpuMs);
-      setTxt(existingHero.querySelector('[data-h="cpuSub"]'), `CPU ms · ${heroItem.CPUThrottled || 0} throttled`);
+      setTxt(existingHero.querySelector('[data-h="cpuSub"]'), `CPU ms · ${meta.cpuText || "measuring"} · ${heroItem.CPUThrottled || 0} throttled`);
       setTxt(existingHero.querySelector('[data-h="strands"]'), `${heroItem.PIDsCurrent || 1} strand${(heroItem.PIDsCurrent || 1) === 1 ? "" : "s"} = PIDs`);
       setTxt(existingHero.querySelector('[data-h="pidsMeta"]'), `⬡ ${heroItem.PIDsCurrent}/${heroItem.PIDsMax} PIDs`);
       const memEq = existingHero.querySelector('[data-h="memEq"]');
       if (memEq) memEq.innerHTML = eqBarsHTML(memRatio, barCls);
       const cpuEq = existingHero.querySelector('[data-h="cpuEq"]');
-      if (cpuEq) cpuEq.innerHTML = eqBarsHTML(Math.min(1, cpuRate + (heroItem.CPUUsageUsec || 0) / 500000), throttledNow ? "warn" : "");
+      if (cpuEq) cpuEq.innerHTML = eqBarsHTML(cpuRate, throttledNow ? "warn" : "");
     } else {
       lastHeroKey = heroKey;
       $("heroSlot").innerHTML = `
@@ -2559,10 +2574,10 @@ function renderSnapshot(snap, pushSample = true) {
                 </div>
               </div>
               <div class="kpi-block">
-                <div data-h="cpuEq">${eqBarsHTML(Math.min(1, cpuRate + (heroItem.CPUUsageUsec || 0) / 500000), throttledNow ? "warn" : "")}</div>
+                <div data-h="cpuEq">${eqBarsHTML(cpuRate, throttledNow ? "warn" : "")}</div>
                 <div>
                   <div class="kpi-big soft" data-h="cpuMs">${cpuMs}</div>
-                  <div class="kpi-cap"><span data-h="cpuSub">CPU ms · ${heroItem.CPUThrottled || 0} throttled</span></div>
+                  <div class="kpi-cap"><span data-h="cpuSub">CPU ms · ${meta.cpuText || "measuring"} · ${heroItem.CPUThrottled || 0} throttled</span></div>
                 </div>
               </div>
             </div>

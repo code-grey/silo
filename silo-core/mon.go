@@ -152,7 +152,7 @@ func newMonModel() monModel {
 		fsUpperOnly: false,
 		seenCrashes: make(map[string]bool),
 	}
-	for _, cr := range collectRecentCrashes(0) {
+	for _, cr := range append(collectRecentCrashes(0), collectExitEvents()...) {
 		m.seenCrashes[crashKey(cr)] = true
 	}
 	m.refreshTelemetry()
@@ -219,7 +219,7 @@ func (m *monModel) refreshTelemetry() {
 		dt := now.Sub(m.hostPrevCPU.at).Microseconds()
 		du := hUsage - m.hostPrevCPU.usageUsec
 		if dt > 0 && du >= 0 {
-			m.hostCPUPct = math.Min(100.0, (float64(du)/float64(dt))*100.0)
+			m.hostCPUPct = math.Min(100*cpuCores(0), (float64(du)/float64(dt))*100.0) // % of one core
 			m.hostCPUHist = appendRing(m.hostCPUHist, m.hostCPUPct, maxHistoryPts)
 		}
 	}
@@ -269,7 +269,8 @@ func (m *monModel) refreshTelemetry() {
 	}
 
 	m.syncSelection()
-	m.noteCrashes(m.crashes)
+	// Endings that are not crashes blink too, but stay out of the crash feed.
+	m.noteCrashes(append(append([]CrashReport{}, m.crashes...), collectExitEvents()...))
 	if m.crashIdx >= len(m.crashes) {
 		m.crashIdx = maxInt(0, len(m.crashes)-1)
 	}
@@ -327,10 +328,15 @@ func (m *monModel) noteCrashes(crashes []CrashReport) {
 
 // crashStyles gives each failure type its own banner title and colours (bright, dim).
 var crashStyles = map[string]struct{ title, color, dim string }{
-	"OUT_OF_MEMORY_KILL":  {"OOM KILLED", "196", "88"},
-	"TIME_LIMIT_EXCEEDED": {"TIME LIMIT EXCEEDED", "208", "130"},
-	"PID_LIMIT_BREACHED":  {"PID LIMIT BREACHED", "170", "90"},
-	"MANUAL_KILL":         {"KILLED BY USER", "33", "24"},
+	// Colours match the web console's.
+	"OUT_OF_MEMORY_KILL":  {"OOM KILLED", "208", "130"},          // orange
+	"TIME_LIMIT_EXCEEDED": {"TIME LIMIT EXCEEDED", "220", "136"}, // yellow
+	"PID_LIMIT_BREACHED":  {"PID LIMIT BREACHED", "37", "23"},    // teal
+	"MANUAL_KILL":         {"KILLED BY USER", "196", "88"},       // red
+	reasonCleanExit:       {"FINISHED CLEANLY", "42", "22"},      // green
+	reasonErrorExit:       {"EXITED WITH ERROR", "33", "18"},     // blue
+	reasonSignal:          {"STOPPED BY SIGNAL", "205", "89"},    // pink
+	reasonSetupFailure:    {"SETUP FAILED", "129", "54"},         // purple
 }
 
 func crashStyle(reason string) (title, color, dim string) {
@@ -344,6 +350,9 @@ func crashStyle(reason string) (title, color, dim string) {
 func (m *monModel) alertText() string {
 	title, _, _ := crashStyle(m.alert.FailureReason)
 	text := fmt.Sprintf("!!  %s  ::  PID %d  !!", title, m.alert.ContainerPID)
+	if m.alert.ContainerPID == 0 { // setup failed before a container existed
+		text = fmt.Sprintf("!!  %s  !!", title)
+	}
 	if m.alertExtra > 0 {
 		text += fmt.Sprintf("  (+%d more)", m.alertExtra)
 	}
@@ -960,9 +969,14 @@ func (m *monModel) View() tea.View {
 			alertColor = dim
 		}
 		headerColor = alertColor
+		textColor := "231"
+		switch m.alert.FailureReason {
+		case "OUT_OF_MEMORY_KILL", "TIME_LIMIT_EXCEEDED", reasonCleanExit:
+			textColor = "16" // white is unreadable on orange, yellow and green
+		}
 		headerLine = lipgloss.NewStyle().
 			Width(w - 4).Align(lipgloss.Center).Bold(true).
-			Foreground(lipgloss.Color("231")).Background(lipgloss.Color(alertColor)).
+			Foreground(lipgloss.Color(textColor)).Background(lipgloss.Color(alertColor)).
 			Render(truncateRunes(m.alertText(), w-4))
 	}
 	headerBox := lipgloss.NewStyle().
@@ -991,7 +1005,7 @@ func (m *monModel) View() tea.View {
 	if m.focus == focusContainers && !m.navFocused {
 		focusTag = okStyle.Render(" [FOCUSED]")
 	}
-	listLines = append(listLines, accentStyle.Render(fmt.Sprintf("CONTAINERS (%d)", len(m.containers)))+focusTag)
+	listLines = append(listLines, accentStyle.Render(fmt.Sprintf("CONTAINERS (%d)", len(m.containers)))+focusTag+mutedStyle.Render("  CPU 100% = 1 core"))
 	if len(m.containers) == 0 {
 		listLines = append(listLines,
 			mutedStyle.Render("  No active containers."),
